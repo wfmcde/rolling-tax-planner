@@ -31,6 +31,7 @@ import {
 } from '../engine/planningGoals';
 import { formatCurrencyExact } from '../utils/format';
 import { getSetupStates } from '../utils/setupHelpers';
+import { usePrintExport } from '../context/PrintExportContext';
 
 interface PlanningGoalsPanelProps {
   setup: SetupConfig;
@@ -66,7 +67,9 @@ export const PlanningGoalsPanel: React.FC<PlanningGoalsPanelProps> = ({
   yearProjectedComputed,
   onUpdateGoals,
 }) => {
+  const { isPrintingScreen } = usePrintExport();
   const [expanded, setExpanded] = useState(true);
+  const effectiveExpanded = isPrintingScreen || expanded;
   const [showAddForm, setShowAddForm] = useState(false);
   const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
   const [noteDraft, setNoteDraft] = useState('');
@@ -248,10 +251,10 @@ export const PlanningGoalsPanel: React.FC<PlanningGoalsPanelProps> = ({
           onClick={() => setExpanded((v) => !v)}
           className="flex items-start gap-2 text-left group"
         >
-          {expanded ? (
-            <ChevronDown className="w-4 h-4 text-slate-500 mt-0.5 shrink-0" />
+          {effectiveExpanded ? (
+            <ChevronDown className="no-print-screen w-4 h-4 text-slate-500 mt-0.5 shrink-0" />
           ) : (
-            <ChevronRight className="w-4 h-4 text-slate-500 mt-0.5 shrink-0" />
+            <ChevronRight className="no-print-screen w-4 h-4 text-slate-500 mt-0.5 shrink-0" />
           )}
           <div>
             <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
@@ -296,18 +299,18 @@ export const PlanningGoalsPanel: React.FC<PlanningGoalsPanelProps> = ({
               setExpanded(true);
               setShowAddForm((v) => !v);
             }}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-teal-900 bg-teal-50 border border-teal-200 rounded-md hover:bg-teal-100/80 transition-colors whitespace-nowrap"
+            className="no-print-screen inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-teal-900 bg-teal-50 border border-teal-200 rounded-md hover:bg-teal-100/80 transition-colors whitespace-nowrap"
           >
             <Plus className="w-3.5 h-3.5" />
             Add Custom Goal
           </button>
 
-          {expanded && (
+          {effectiveExpanded && (
             <button
               type="button"
               onClick={handleResetDefaults}
               title="Restore default planning guardrails and thresholds"
-              className="inline-flex items-center gap-1 px-2 py-1.5 text-[11px] font-medium text-slate-600 bg-white border border-slate-200 rounded-md hover:bg-slate-50 transition-colors whitespace-nowrap"
+              className="no-print-screen inline-flex items-center gap-1 px-2 py-1.5 text-[11px] font-medium text-slate-600 bg-white border border-slate-200 rounded-md hover:bg-slate-50 transition-colors whitespace-nowrap"
             >
               <RotateCcw className="w-3 h-3" />
               Defaults
@@ -316,10 +319,10 @@ export const PlanningGoalsPanel: React.FC<PlanningGoalsPanelProps> = ({
         </div>
       </div>
 
-      {expanded && (
+      {effectiveExpanded && (
         <div className="divide-y divide-slate-100">
           {/* Add Custom Goal Form */}
-          {showAddForm && (
+          {showAddForm && !isPrintingScreen && (
             <form
               onSubmit={handleAddCustomGoal}
               className="p-4 bg-slate-50/80 border-b border-slate-200 space-y-3"

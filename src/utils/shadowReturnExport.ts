@@ -8,6 +8,7 @@ import type {
 } from '../types/tax';
 import { DEFAULT_PROFILE_SEED, isDefaultSeedSetup } from '../data/profiles';
 import { getPersonNames } from '../engine/scheduleCatalog';
+import { resolveFederalBracketsForYear } from '../engine/taxEngine';
 import { getSetupBusinessIdentity } from './setupHelpers';
 
 export interface ShadowReturnExportParams {
@@ -343,12 +344,12 @@ function getTaxTableParams(
   const idx = (base: number, step = 50): number =>
     yrsFrom2025 === 0 ? base : Math.round((base * factor) / step) * step;
 
-  // 2025 statutory Federal ordinary brackets
-  const fedBase2025 = isMfj
-    ? [0, 23850, 96950, 206700, 394600, 501050, 751600]
-    : isHoh
-    ? [0, 17000, 64850, 103350, 197300, 250500, 626350]
-    : [0, 11925, 48475, 103350, 197300, 250525, 626350];
+  // Exact Federal ordinary brackets (2025 filed anchor, 2026 & 2027 statutory, 2028+ COLA-indexed)
+  const resolvedFedBrackets = resolveFederalBracketsForYear(year, filingStatus, inflationRate);
+  const fedBracketFloors = [
+    0,
+    ...resolvedFedBrackets.slice(0, -1).map((b) => b.upTo),
+  ];
 
   const fedStdBase = isMfj ? 31500 : isHoh ? 23625 : 15750;
   const fedSeniorAddonBase = isMfj ? 1600 : 2000;
@@ -368,8 +369,8 @@ function getTaxTableParams(
 
   return {
     year,
-    fedBrackets: fedBase2025.map((b) => (b === 0 ? 0 : idx(b, 50))),
-    fedRates: [0.1, 0.12, 0.22, 0.24, 0.32, 0.35, 0.37],
+    fedBrackets: fedBracketFloors,
+    fedRates: resolvedFedBrackets.map((b) => b.rate),
     fedStdDed: idx(fedStdBase, 50),
     fedSeniorAddon: idx(fedSeniorAddonBase, 50),
     seniorDedMax: year <= 2028 ? 6000 : 0,

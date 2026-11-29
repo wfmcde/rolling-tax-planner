@@ -2,6 +2,8 @@ import type {
   ComputedTaxYear,
   FilingStatus,
   Form1040Outputs,
+  PersonSsYearBreakdown,
+  RothIraGuardrailStatus,
   SCorp1120SOutputs,
   SetupConfig,
   SsYearMode,
@@ -11,12 +13,14 @@ import type {
 import {
   MONTH_SHORT_NAMES,
   calculateFraInfo,
+  computeCumulativeSsCola,
   formatDrcPercent,
   getAgeInTaxYear,
   getPersonBirthMonth,
   parseBirthDate,
   sumEnteredMedicareMonthly,
 } from '../utils/personTax';
+import type { CumulativeSsColaResult } from '../utils/personTax';
 import { computeIrmaaBracketThresholds, resolveIrmaaThresholdForYear } from './irmaa';
 import { computeReasonableCompRatio } from './validator';
 import {
@@ -24,13 +28,14 @@ import {
   getStateFullName,
   resolveStateApportionmentForYear,
 } from '../utils/setupHelpers';
+import { computeForm7203StockBasis, computeScorpEntityPteTax } from './scorpShared';
 
-interface TaxBracket {
+export interface TaxBracket {
   upTo: number;
   rate: number;
 }
 
-// 2025 Federal Ordinary Income Tax Brackets (base year; indexed forward by inflation_rate)
+// 2025 Federal Ordinary Income Tax Brackets (filed anchor year — preserved verbatim)
 const BASE_BRACKETS_2025: Record<FilingStatus, TaxBracket[]> = {
   married_filing_jointly: [
     { upTo: 23850, rate: 0.1 },
@@ -69,6 +74,115 @@ const BASE_BRACKETS_2025: Record<FilingStatus, TaxBracket[]> = {
     { upTo: Infinity, rate: 0.37 },
   ],
 };
+
+// 2026 Federal Ordinary Income Tax Brackets (OBBBA / Rev. Proc. 2025-32 statutory thresholds)
+const STATUTORY_BRACKETS_2026: Record<FilingStatus, TaxBracket[]> = {
+  married_filing_jointly: [
+    { upTo: 24800, rate: 0.1 },
+    { upTo: 100800, rate: 0.12 },
+    { upTo: 211400, rate: 0.22 },
+    { upTo: 403550, rate: 0.24 },
+    { upTo: 512450, rate: 0.32 },
+    { upTo: 768700, rate: 0.35 },
+    { upTo: Infinity, rate: 0.37 },
+  ],
+  single: [
+    { upTo: 12400, rate: 0.1 },
+    { upTo: 50400, rate: 0.12 },
+    { upTo: 105700, rate: 0.22 },
+    { upTo: 201775, rate: 0.24 },
+    { upTo: 256225, rate: 0.32 },
+    { upTo: 640600, rate: 0.35 },
+    { upTo: Infinity, rate: 0.37 },
+  ],
+  head_of_household: [
+    { upTo: 17700, rate: 0.1 },
+    { upTo: 67450, rate: 0.12 },
+    { upTo: 105700, rate: 0.22 },
+    { upTo: 201750, rate: 0.24 },
+    { upTo: 256200, rate: 0.32 },
+    { upTo: 640600, rate: 0.35 },
+    { upTo: Infinity, rate: 0.37 },
+  ],
+  married_filing_separately: [
+    { upTo: 12400, rate: 0.1 },
+    { upTo: 50400, rate: 0.12 },
+    { upTo: 105700, rate: 0.22 },
+    { upTo: 201775, rate: 0.24 },
+    { upTo: 256225, rate: 0.32 },
+    { upTo: 384350, rate: 0.35 },
+    { upTo: Infinity, rate: 0.37 },
+  ],
+};
+
+// 2027 Federal Ordinary Income Tax Brackets (statutory thresholds; 2028–2031+ COLA-indexed from 2027)
+const STATUTORY_BRACKETS_2027: Record<FilingStatus, TaxBracket[]> = {
+  married_filing_jointly: [
+    { upTo: 25600, rate: 0.1 },
+    { upTo: 104050, rate: 0.12 },
+    { upTo: 218250, rate: 0.22 },
+    { upTo: 416650, rate: 0.24 },
+    { upTo: 529100, rate: 0.32 },
+    { upTo: 793700, rate: 0.35 },
+    { upTo: Infinity, rate: 0.37 },
+  ],
+  single: [
+    { upTo: 12800, rate: 0.1 },
+    { upTo: 52025, rate: 0.12 },
+    { upTo: 109125, rate: 0.22 },
+    { upTo: 208325, rate: 0.24 },
+    { upTo: 264550, rate: 0.32 },
+    { upTo: 661400, rate: 0.35 },
+    { upTo: Infinity, rate: 0.37 },
+  ],
+  head_of_household: [
+    { upTo: 18250, rate: 0.1 },
+    { upTo: 69650, rate: 0.12 },
+    { upTo: 109125, rate: 0.22 },
+    { upTo: 208300, rate: 0.24 },
+    { upTo: 264525, rate: 0.32 },
+    { upTo: 661400, rate: 0.35 },
+    { upTo: Infinity, rate: 0.37 },
+  ],
+  married_filing_separately: [
+    { upTo: 12800, rate: 0.1 },
+    { upTo: 52025, rate: 0.12 },
+    { upTo: 109125, rate: 0.22 },
+    { upTo: 208325, rate: 0.24 },
+    { upTo: 264550, rate: 0.32 },
+    { upTo: 396850, rate: 0.35 },
+    { upTo: Infinity, rate: 0.37 },
+  ],
+};
+
+/**
+ * Resolves Federal Ordinary Income Tax Brackets for any tax year:
+ * - 2025 (and prior): exact 2025 filed statutory brackets
+ * - 2026: exact 2026 statutory brackets (MFJ 10% $24,800, 12% $100,800, 22% $211,400, 24% $403,550)
+ * - 2027: exact 2027 statutory brackets (MFJ 10% $25,600, 12% $104,050, 22% $218,250, 24% $416,650)
+ * - 2028–2031+: COLA-indexed forward from 2027 via `inflationRate`, rounded to IRS $50 increments.
+ */
+export function resolveFederalBracketsForYear(
+  taxYear: number,
+  filingStatus: FilingStatus,
+  inflationRate: number
+): TaxBracket[] {
+  if (taxYear <= 2025) {
+    return BASE_BRACKETS_2025[filingStatus];
+  }
+  if (taxYear === 2026) {
+    return STATUTORY_BRACKETS_2026[filingStatus];
+  }
+  if (taxYear === 2027) {
+    return STATUTORY_BRACKETS_2027[filingStatus];
+  }
+  const safeRate = Number.isFinite(inflationRate) ? Math.max(0, inflationRate) : 0.025;
+  const colaFrom2027 = Math.pow(1 + safeRate, taxYear - 2027);
+  return STATUTORY_BRACKETS_2027[filingStatus].map((b) => ({
+    upTo: b.upTo === Infinity ? Infinity : Math.round((b.upTo * colaFrom2027) / 50) * 50,
+    rate: b.rate,
+  }));
+}
 
 // 2025 Standard Deductions (OBBBA statutory amounts: MFJ $31,500 + $1,600/senior = $34,700 for two age 65+)
 const BASE_STD_DEDUCTION_2025: Record<FilingStatus, number> = {
@@ -415,22 +529,28 @@ function computeProgressiveTax(
 ): {
   tax: number;
   marginalRate: number;
+  marginalBracketFloor: number;
+  marginalBracketCeiling: number | null;
+  marginalBracketIncomeInBand: number;
   nextBracketHeadroom: number | null;
   nextBracketRate: number | null;
 } {
+  const firstCap =
+    brackets[0]?.upTo === Infinity ? null : round0((brackets[0]?.upTo ?? 0) * scale);
   if (taxableIncome <= 0) {
-    const firstCap =
-      brackets[0]?.upTo === Infinity ? null : round0((brackets[0]?.upTo ?? 0) * scale);
     return {
       tax: 0,
-      marginalRate: brackets[0]?.rate ?? 0.1,
+      marginalRate: 0,
+      marginalBracketFloor: 0,
+      marginalBracketCeiling: firstCap,
+      marginalBracketIncomeInBand: 0,
       nextBracketHeadroom: firstCap,
       nextBracketRate: brackets[1] ? round2(brackets[1].rate * 100) : null,
     };
   }
 
   // Per IRS Form 1040 instructions, ordinary taxable income under $100,000 (>= $3,000)
-  // uses the IRS Tax Table $50 bracket midpoint.
+  // uses the IRS Tax Table $50 bracket midpoint strictly for computing dollar tax.
   const effectiveIncomeForTax =
     useIrsTaxTableMidpoint && taxableIncome >= 3000 && taxableIncome < 100000
       ? Math.floor(taxableIncome / 50) * 50 + 25
@@ -439,8 +559,6 @@ function computeProgressiveTax(
   let remaining = effectiveIncomeForTax;
   let prevCap = 0;
   let tax = 0;
-  let marginalRate = brackets[0].rate;
-  let activeBracketIdx = 0;
 
   for (let i = 0; i < brackets.length; i++) {
     const bracket = brackets[i];
@@ -449,26 +567,51 @@ function computeProgressiveTax(
     const slice = Math.min(remaining, width);
     if (slice > 0) {
       tax += slice * bracket.rate;
-      marginalRate = bracket.rate;
-      activeBracketIdx = i;
       remaining -= slice;
     }
     prevCap = cap;
     if (remaining <= 0) break;
   }
 
-  const activeBracket = brackets[activeBracketIdx];
+  // Determine active marginal bracket, floor, ceiling, dollar slice inside that bracket,
+  // and headroom to the next bracket directly from actual ordinary taxable income
+  // (never shifted across a statutory boundary by the $50 Tax Table midpoint).
+  let activeBracketIdx = 0;
+  let marginalBracketFloor = 0;
+  let marginalBracketCeiling: number | null = firstCap;
+  let prevBound = 0;
+
+  for (let i = 0; i < brackets.length; i++) {
+    const cap = brackets[i].upTo === Infinity ? Infinity : round0(brackets[i].upTo * scale);
+    activeBracketIdx = i;
+    marginalBracketFloor = prevBound;
+    marginalBracketCeiling = cap === Infinity ? null : cap;
+    if (taxableIncome <= cap) {
+      break;
+    }
+    prevBound = cap;
+  }
+
+  const marginalRate = brackets[activeBracketIdx]?.rate ?? 0.1;
+  const marginalBracketIncomeInBand = Math.max(0, round0(taxableIncome - marginalBracketFloor));
   const nextBracket = brackets[activeBracketIdx + 1];
   let nextBracketHeadroom: number | null = null;
   let nextBracketRate: number | null = null;
 
-  if (activeBracket && activeBracket.upTo !== Infinity && nextBracket) {
-    const activeCap = round0(activeBracket.upTo * scale);
-    nextBracketHeadroom = Math.max(0, activeCap - taxableIncome);
+  if (marginalBracketCeiling !== null && nextBracket) {
+    nextBracketHeadroom = Math.max(0, marginalBracketCeiling - taxableIncome);
     nextBracketRate = round2(nextBracket.rate * 100);
   }
 
-  return { tax: round0(tax), marginalRate, nextBracketHeadroom, nextBracketRate };
+  return {
+    tax: round0(tax),
+    marginalRate,
+    marginalBracketFloor,
+    marginalBracketCeiling,
+    marginalBracketIncomeInBand,
+    nextBracketHeadroom,
+    nextBracketRate,
+  };
 }
 
 function computeSocialSecurityTaxable(
@@ -553,39 +696,334 @@ function computePersonFica(wages: number, ssWageBase: number): number {
   return round0(ss + med);
 }
 
-function computePerson401kLimits(
+export interface Statutory401kLimits {
+  base402g: number;
+  catchUp50: number;
+  catchUp60to63: number;
+  applicableCatchUp: number;
+  employeeTotalLimit: number;
+  limit415c: number;
+}
+
+/**
+ * Resolves annual IRS 401(k) elective deferral (§402(g)), age 50+ / age 60–63 SECURE 2.0 catch-up,
+ * and §415(c) annual additions limits:
+ * - 2025 (and prior): $23,500 base + $7,500 age 50+ ($31,000/ea) | $11,250 age 60–63 | $70,000 §415(c)
+ * - 2026:             $24,500 base + $8,000 age 50+ ($32,500/ea / $65,000 MFJ) | $11,250 age 60–63 | $72,000 §415(c)
+ * - 2027:             $25,500 base + $8,500 age 50+ ($34,000/ea / $68,000 MFJ) | $12,750 age 60–63 | $74,000 §415(c)
+ * - 2028–2031+:       Steps forward from 2027 limits via IRS COLA indexing (`inflationRate`),
+ *                     rounded to statutory increments ($500 for §402(g) & age 50+, $250 for 60–63, $1,000 for §415(c)).
+ */
+export function resolveStatutory401kLimits(
+  taxYear: number,
+  age: number | null,
+  inflationRate: number
+): Statutory401kLimits {
+  const safeRate = Number.isFinite(inflationRate) ? Math.max(0, inflationRate) : 0.025;
+  let base402g: number;
+  let catchUp50: number;
+  let catchUp60to63: number;
+  let limit415c: number;
+
+  if (taxYear <= 2025) {
+    base402g = 23500;
+    catchUp50 = 7500;
+    catchUp60to63 = 11250;
+    limit415c = 70000;
+  } else if (taxYear === 2026) {
+    base402g = 24500;
+    catchUp50 = 8000;
+    catchUp60to63 = 11250;
+    limit415c = 72000;
+  } else if (taxYear === 2027) {
+    base402g = 25500;
+    catchUp50 = 8500;
+    catchUp60to63 = 12750;
+    limit415c = 74000;
+  } else {
+    const colaFrom2027 = Math.pow(1 + safeRate, taxYear - 2027);
+    base402g = Math.round((25500 * colaFrom2027) / 500) * 500;
+    catchUp50 = Math.round((8500 * colaFrom2027) / 500) * 500;
+    catchUp60to63 = Math.round((12750 * colaFrom2027) / 250) * 250;
+    limit415c = Math.round((74000 * colaFrom2027) / 1000) * 1000;
+  }
+
+  const applicableCatchUp =
+    age !== null && age >= 60 && age <= 63
+      ? catchUp60to63
+      : age !== null && age >= 50
+      ? catchUp50
+      : 0;
+
+  return {
+    base402g,
+    catchUp50,
+    catchUp60to63,
+    applicableCatchUp,
+    employeeTotalLimit: base402g + applicableCatchUp,
+    limit415c,
+  };
+}
+
+export interface RothIraYearLimits {
+  phaseOutStart: number;
+  phaseOutEnd: number;
+  baseLimit: number;
+  catchUp50Limit: number;
+  primaryMax: number;
+  spouseMax: number;
+  combinedMax: number;
+}
+
+export interface RothIraEligibilityResult extends RothIraYearLimits {
+  magi: number;
+  earnedIncome: number;
+  magiAllowedPrimary: number;
+  magiAllowedSpouse: number;
+  magiAllowedTotal: number;
+  allowableTotal: number;
+  phaseOutCushion: number; // positive = below phaseOutStart; negative = above phaseOutStart
+  status: RothIraGuardrailStatus;
+}
+
+/**
+ * Resolves annual IRS Roth IRA MAGI phase-out bands and IRA contribution limits:
+ * - MFJ Phase-Out:
+ *   - 2025 (and prior): $236,000–$246,000 ($7,000 base + $1,000 age 50+ = $8,000/ea, $16,000 combined)
+ *   - 2026:             $242,000–$252,000 ($7,500 base + $1,100 age 50+ = $8,600/ea, $17,200 combined)
+ *   - 2027 (Notice 2026-66): $250,000–$260,000 ($7,500 base + $1,100 age 50+ = $8,600/ea, $17,200 combined)
+ *   - 2028–2031+:       COLA-indexed forward from 2027 via `inflationRate` ($1,000 steps for MAGI,
+ *                       $500 steps for base IRA limit, $100 steps for SECURE 2.0 age 50+ catch-up).
+ */
+export function resolveRothIraLimitsForYear(
+  taxYear: number,
+  filingStatus: FilingStatus,
+  primaryAge: number | null,
+  spouseAge: number | null,
+  inflationRate: number
+): RothIraYearLimits {
+  const safeRate = Number.isFinite(inflationRate) ? Math.max(0, inflationRate) : 0.025;
+  const isMfj = filingStatus === 'married_filing_jointly';
+  const isMfs = filingStatus === 'married_filing_separately';
+
+  let phaseOutStart: number;
+  let phaseOutSpan: number;
+  let baseLimit: number;
+  let catchUp50Limit: number;
+
+  if (taxYear <= 2025) {
+    baseLimit = 7000;
+    catchUp50Limit = 1000;
+    if (isMfj) {
+      phaseOutStart = 236000;
+      phaseOutSpan = 10000;
+    } else if (isMfs) {
+      phaseOutStart = 0;
+      phaseOutSpan = 10000;
+    } else {
+      phaseOutStart = 150000;
+      phaseOutSpan = 15000;
+    }
+  } else if (taxYear === 2026) {
+    baseLimit = 7500;
+    catchUp50Limit = 1100;
+    if (isMfj) {
+      phaseOutStart = 242000;
+      phaseOutSpan = 10000;
+    } else if (isMfs) {
+      phaseOutStart = 0;
+      phaseOutSpan = 10000;
+    } else {
+      phaseOutStart = 153000;
+      phaseOutSpan = 15000;
+    }
+  } else if (taxYear === 2027) {
+    baseLimit = 7500;
+    catchUp50Limit = 1100;
+    if (isMfj) {
+      phaseOutStart = 250000;
+      phaseOutSpan = 10000;
+    } else if (isMfs) {
+      phaseOutStart = 0;
+      phaseOutSpan = 10000;
+    } else {
+      phaseOutStart = 158000;
+      phaseOutSpan = 15000;
+    }
+  } else {
+    const colaFrom2027 = Math.pow(1 + safeRate, taxYear - 2027);
+    baseLimit = Math.round((7500 * colaFrom2027) / 500) * 500;
+    catchUp50Limit = Math.round((1100 * colaFrom2027) / 100) * 100;
+    if (isMfj) {
+      phaseOutStart = Math.round((250000 * colaFrom2027) / 1000) * 1000;
+      phaseOutSpan = 10000;
+    } else if (isMfs) {
+      phaseOutStart = 0;
+      phaseOutSpan = 10000;
+    } else {
+      phaseOutStart = Math.round((158000 * colaFrom2027) / 1000) * 1000;
+      phaseOutSpan = 15000;
+    }
+  }
+
+  const primaryMax = baseLimit + (primaryAge !== null && primaryAge >= 50 ? catchUp50Limit : 0);
+  const spouseMax = isMfj
+    ? baseLimit + (spouseAge !== null && spouseAge >= 50 ? catchUp50Limit : 0)
+    : 0;
+
+  return {
+    phaseOutStart,
+    phaseOutEnd: phaseOutStart + phaseOutSpan,
+    baseLimit,
+    catchUp50Limit,
+    primaryMax,
+    spouseMax,
+    combinedMax: primaryMax + spouseMax,
+  };
+}
+
+/**
+ * Evaluates IRS Pub. 590-A Worksheet 2-2 Roth IRA contribution eligibility (MAGI phase-out
+ * rounded up to next $10 with $200 floor inside partial band, capped by W-2/SE earned compensation).
+ */
+export function computeRothIraEligibility(params: {
+  taxYear: number;
+  filingStatus: FilingStatus;
+  magi: number;
+  earnedIncome: number;
+  primaryAge: number | null;
+  spouseAge: number | null;
+  inflationRate: number;
+}): RothIraEligibilityResult {
+  const limits = resolveRothIraLimitsForYear(
+    params.taxYear,
+    params.filingStatus,
+    params.primaryAge,
+    params.spouseAge,
+    params.inflationRate
+  );
+  const magi = Math.max(0, round0(params.magi));
+  const earnedIncome = Math.max(0, round0(params.earnedIncome));
+  const phaseOutCushion = limits.phaseOutStart - magi;
+  const span = Math.max(1, limits.phaseOutEnd - limits.phaseOutStart);
+
+  const reduceOne = (personMax: number): number => {
+    if (personMax <= 0) return 0;
+    if (magi <= limits.phaseOutStart) return personMax;
+    if (magi >= limits.phaseOutEnd) return 0;
+    const ratio = (magi - limits.phaseOutStart) / span;
+    const unrounded = personMax * (1 - ratio);
+    if (unrounded <= 0) return 0;
+    const roundedUp10 = Math.ceil(unrounded / 10) * 10;
+    return Math.min(personMax, Math.max(200, roundedUp10));
+  };
+
+  const magiAllowedPrimary = reduceOne(limits.primaryMax);
+  const magiAllowedSpouse = reduceOne(limits.spouseMax);
+  const magiAllowedTotal = magiAllowedPrimary + magiAllowedSpouse;
+  // Kay Bailey Hutchison Spousal IRA rule: MFJ combined earned income supports both spouses up to combined limit
+  const preMagiEarnedCap = Math.min(limits.combinedMax, earnedIncome);
+  const allowableTotal = Math.min(magiAllowedTotal, earnedIncome);
+
+  let status: RothIraGuardrailStatus;
+  if (earnedIncome <= 0) {
+    status = 'no_earned_income';
+  } else if (magi >= limits.phaseOutEnd) {
+    status = 'phased_out';
+  } else if (magi > limits.phaseOutStart) {
+    // Red if MAGI phase-out is actively cutting into allowable dollars (below W-2/statutory cap),
+    // Amber if inside the partial band before cutting below earned-income cap
+    status = magiAllowedTotal < preMagiEarnedCap ? 'reduced_contribution' : 'partial_phaseout';
+  } else if (phaseOutCushion <= 15000) {
+    status = 'near_phaseout';
+  } else {
+    status = 'eligible';
+  }
+
+  return {
+    ...limits,
+    magi,
+    earnedIncome,
+    magiAllowedPrimary,
+    magiAllowedSpouse,
+    magiAllowedTotal,
+    allowableTotal,
+    phaseOutCushion,
+    status,
+  };
+}
+
+export interface Person401kComputation {
+  employeeDeferral: number;
+  employerProfitSharing: number;
+  rawEmployerProfitSharing: number;
+  room415c: number;
+  limit415c: number;
+  catchUpRecharacterized: number;
+  cappedBy415c: boolean;
+  cappedByCompLimit: boolean;
+  cappedByDollarLimit: boolean;
+}
+
+export function computePerson401kLimits(
   wages: number,
   age: number | null,
   ssWageBase: number,
-  scale: number,
+  taxYear: number,
+  inflationRate: number,
   employerRate: number,
   enabled: boolean
-): { employeeDeferral: number; employerProfitSharing: number } {
+): Person401kComputation {
+  const limits = resolveStatutory401kLimits(taxYear, age, inflationRate);
   if (!enabled || wages <= 0) {
-    return { employeeDeferral: 0, employerProfitSharing: 0 };
+    return {
+      employeeDeferral: 0,
+      employerProfitSharing: 0,
+      rawEmployerProfitSharing: 0,
+      room415c: 0,
+      limit415c: limits.limit415c,
+      catchUpRecharacterized: 0,
+      cappedBy415c: false,
+      cappedByCompLimit: false,
+      cappedByDollarLimit: false,
+    };
   }
 
-  // IRS 402(g) elective deferral limit ($23,500 base) + age 50+ ($7,500) / age 60-63 SECURE 2.0 ($11,250)
-  const base402g = Math.round((23500 * scale) / 500) * 500;
-  const catchUp =
-    age !== null && age >= 60 && age <= 63
-      ? Math.round((11250 * scale) / 250) * 250
-      : age !== null && age >= 50
-      ? Math.round((7500 * scale) / 500) * 500
-      : 0;
   const empFica = computePersonFica(wages, ssWageBase);
   const netW2Available = Math.max(0, wages - empFica);
-  const employeeDeferral = round0(Math.min(netW2Available, base402g + catchUp));
+  const employeeDeferral = round0(Math.min(netW2Available, limits.employeeTotalLimit));
 
-  // Employer profit sharing capped by employerRate (6% through DBP term year; Post-DBP rate up to 25% after)
-  // and IRS §415(c) annual additions limit ($70,000 base; catch-up is outside §415(c) room)
-  const limit415c = Math.round((70000 * scale) / 1000) * 1000;
-  const baseDeferralUsed = Math.min(employeeDeferral, base402g);
-  const room415c = Math.max(0, Math.min(wages, limit415c) - baseDeferralUsed);
-  const rawEmployerShare = round0(wages * Math.min(0.25, Math.max(0, employerRate)));
-  const employerProfitSharing = round0(Math.min(rawEmployerShare, room415c));
+  // IRC §415(c)(1) caps annual additions (regular employee deferrals + employer profit sharing)
+  // at the lesser of 100% of W-2 compensation or the annual §415(c) dollar limit.
+  // Under IRC §414(v) and Treas. Reg. §1.414(v)-1(b)(1)(i), elective deferrals for age 50+
+  // participants that would exceed a statutory limit (including BOTH §402(g) and the §415(c)
+  // 100%-of-compensation cap) are recharacterized as catch-up contributions up to applicableCatchUp,
+  // which are exempt from §415(c). Employer contributions themselves can never be catch-up.
+  const cap415c = Math.min(wages, limits.limit415c);
+  const min415cEmployeeDeferral = Math.max(0, employeeDeferral - limits.applicableCatchUp);
+  const room415c = Math.max(0, cap415c - min415cEmployeeDeferral);
+  const rawEmployerProfitSharing = round0(wages * Math.min(0.25, Math.max(0, employerRate)));
+  const employerProfitSharing = round0(Math.min(rawEmployerProfitSharing, room415c));
 
-  return { employeeDeferral, employerProfitSharing };
+  const baseDeferralBefore415c = Math.min(employeeDeferral, limits.base402g);
+  const catchUpRecharacterized = round0(
+    Math.max(0, baseDeferralBefore415c + employerProfitSharing - cap415c)
+  );
+  const cappedBy415c = rawEmployerProfitSharing > employerProfitSharing;
+  const cappedByCompLimit = cappedBy415c && wages < limits.limit415c;
+  const cappedByDollarLimit = cappedBy415c && wages >= limits.limit415c;
+
+  return {
+    employeeDeferral,
+    employerProfitSharing,
+    rawEmployerProfitSharing,
+    room415c: round0(room415c),
+    limit415c: limits.limit415c,
+    catchUpRecharacterized,
+    cappedBy415c,
+    cappedByCompLimit,
+    cappedByDollarLimit,
+  };
 }
 
 function defaultSsModeForYear(
@@ -630,19 +1068,37 @@ interface ComputePersonSsYearParams {
   taxYear: number;
   setupBaseYear: number;
   yearsFromSetupBase: number;
-  ssColaFactor: number;
-  ssColaLabel: string;
+  ssCola: CumulativeSsColaResult;
   isLockedActuals: boolean;
   requestedMode: SsYearMode;
   overrideAmount: number | null | undefined;
   track: SsTrackState;
 }
 
+function fmtUsd(amount: number): string {
+  return `$${Math.round(amount).toLocaleString('en-US')}`;
+}
+
+function fmtUsdMonthly(amount: number): string {
+  const rounded2 = Math.round(amount * 100) / 100;
+  const hasCents = Math.abs(rounded2 - Math.round(rounded2)) > 0.001;
+  return `$${rounded2.toLocaleString('en-US', {
+    minimumFractionDigits: hasCents ? 2 : 0,
+    maximumFractionDigits: hasCents ? 2 : 0,
+  })}`;
+}
+
 /**
  * Statutory Social Security voluntary suspension engine (birth-date driven for all households):
+ * - Applies annual SSA COLA (3.6% statutory in 2027; configurable forward COLA default 2.6% in 2028+)
+ *   continuously during active claiming AND voluntary suspension.
+ * - A year-specific manual override (such as partial-year 2026 actual cash received) applies strictly
+ *   to that overridden year only; 2027–2031 always compound forward from the profile's
+ *   Gross Monthly Benefit × 12 (Annualized 2026 Exact) unless a specific future year is overridden.
  * - FRA year set to "Susp": prorates months BEFORE birth month:
  *   fullYearCOLA * ((birthMonth - 1) / 12), accruing (13 - birthMonth) suspended DRC months.
- * - Full suspension years (FRA < year < age70Year): $0 benefit, accruing 12 suspended DRC months/yr.
+ * - Full suspension years (FRA < year < age70Year): $0 paid, accruing 12 suspended DRC months/yr
+ *   (+8%/yr = +2/3%/mo) while COLA continues compounding on the underlying PIA/benefit.
  * - Age-70 year (year === age70Year):
  *   - "Susp": suspends months before birth month (adding birthMonth - 1 DRC months), automatically
  *     resumes in birth month at Age 70 with all accrued DRCs (+2/3% per month, capped at 36 mos / +24%),
@@ -650,11 +1106,13 @@ interface ComputePersonSsYearParams {
  *   - "On": pays a full 12-month year (never prorated) applying only DRCs accrued through Dec of
  *     age70Year - 1 (or pure compounded COLA if no prior years were suspended).
  *   - "Off": true $0 override with no DRCs.
+ * - Post-Age-70 years (e.g. 2031 Age 71): full 12-month benefit year with full accrued DRCs + COLA.
  */
 function computePersonSsYear(params: ComputePersonSsYearParams): {
   gross: number;
   effectiveMode: SsYearMode;
   status: string;
+  breakdown: PersonSsYearBreakdown;
 } {
   const {
     profile,
@@ -663,52 +1121,128 @@ function computePersonSsYear(params: ComputePersonSsYearParams): {
     taxYear,
     setupBaseYear,
     yearsFromSetupBase,
-    ssColaFactor,
-    ssColaLabel,
+    ssCola,
     isLockedActuals,
     requestedMode,
     overrideAmount,
     track,
   } = params;
 
+  const ssColaFactor = ssCola.factor;
+  const ssColaLabel = ssCola.annualPctLabel;
+  const baseShortYr = `'${String(setupBaseYear).slice(-2)}`;
+
   // Explicit "Off": true $0 override, accrues no DRCs
   if (requestedMode === 'off') {
     track.wasSuspendedPriorYear = false;
-    return { gross: 0, effectiveMode: 'off', status: 'Off' };
+    return {
+      gross: 0,
+      effectiveMode: 'off',
+      status: 'Off',
+      breakdown: {
+        base_annual: 0,
+        base_source: 'none',
+        cola_annual_rate: ssCola.annualRate,
+        cola_cumulative_factor: ssColaFactor,
+        cola_adjusted_annual: 0,
+        drc_months_accrued: track.suspendedMonths,
+        drc_percent: Number(((track.suspendedMonths * 2) / 3).toFixed(1)),
+        drc_multiplier: 1 + track.suspendedMonths * (0.08 / 12),
+        annualized_with_drc: 0,
+        paid_months: 0,
+        gross_paid: 0,
+        is_manual_override: false,
+        formula_summary: isLockedActuals
+          ? `${taxYear} locked actuals: Social Security not claimed ($0).`
+          : `${taxYear}: Social Security set to Off ($0 paid; no DRC accrual).`,
+      },
+    };
   }
 
   const parsedDob = parseBirthDate(profile?.birth_date);
   const birthYear = parsedDob?.year ?? fallbackBirthYear;
   const birthMonth = getPersonBirthMonth(profile, fallbackBirthMonth);
   const birthMonthShort = MONTH_SHORT_NAMES[birthMonth - 1];
+  const preBirthEndShort = birthMonth > 1 ? MONTH_SHORT_NAMES[birthMonth - 2] : '';
   const fra = calculateFraInfo(profile?.birth_date);
   const fraYear = fra?.fraYear ?? birthYear + 67;
   const age70Year = birthYear + 70;
   const monthly = profile?.social_security.monthly_benefit ?? 0;
-  const fullYearCola = monthly > 0 ? monthly * 12 * ssColaFactor : 0;
 
-  // Explicit dollar override on an "On" cell (or locked actuals test override)
+  // Always index out-years from the profile's Gross Monthly Benefit × 12 (Annualized Exact)
+  const baseAnnual = monthly > 0 ? monthly * 12 : 0;
+  const baseSource: PersonSsYearBreakdown['base_source'] = monthly > 0 ? 'setup_monthly' : 'none';
+  const baseSourceLabel = `${fmtUsdMonthly(monthly)}/mo × 12`;
+
+  const fullYearColaRaw = baseAnnual > 0 ? baseAnnual * ssColaFactor : 0;
+  const fullYearColaRounded = round0(fullYearColaRaw);
+
+  // Explicit dollar override on an "On" cell (applies strictly to this year only)
   if (
     requestedMode === 'on' &&
     typeof overrideAmount === 'number' &&
     Number.isFinite(overrideAmount)
   ) {
     track.wasSuspendedPriorYear = false;
-    const drcPct = formatDrcPercent(track.suspendedMonths);
+    const gross = round0(Math.max(0, overrideAmount));
+    const drcMult = 1 + track.suspendedMonths * (0.08 / 12);
+    const drcPct = Number(((track.suspendedMonths * 2) / 3).toFixed(1));
+    const drcPctStr = formatDrcPercent(track.suspendedMonths);
+    const isBaseYr = taxYear === setupBaseYear;
     return {
-      gross: round0(Math.max(0, overrideAmount)),
+      gross,
       effectiveMode: 'on',
       status: isLockedActuals
         ? 'On'
+        : isBaseYr
+        ? `${baseShortYr} Override (${taxYear} only)`
         : track.suspendedMonths > 0
-        ? `Override (+${drcPct}% DRC)`
+        ? `Override (+${drcPctStr}% DRC)`
         : 'Override',
+      breakdown: {
+        base_annual: round0(baseAnnual),
+        base_source: 'year_override',
+        cola_annual_rate: ssCola.annualRate,
+        cola_cumulative_factor: ssColaFactor,
+        cola_adjusted_annual: fullYearColaRounded,
+        drc_months_accrued: track.suspendedMonths,
+        drc_percent: drcPct,
+        drc_multiplier: drcMult,
+        annualized_with_drc: round0(fullYearColaRaw * drcMult),
+        paid_months: 12,
+        gross_paid: gross,
+        is_manual_override: true,
+        formula_summary: isBaseYr
+          ? baseAnnual > 0
+            ? `${baseShortYr} Override (${fmtUsd(gross)}) applies to ${taxYear} only · ${taxYear + 1}+ projects from profile's annualized ${fmtUsd(baseAnnual)}/yr (${baseSourceLabel}) base.`
+            : `${baseShortYr} Override (${fmtUsd(gross)}) applies to ${taxYear} only · Enter Gross Monthly Benefit in Setup to project ${taxYear + 1}+.`
+          : `${taxYear} Manual Override: ${fmtUsd(gross)} applies to ${taxYear} only (formula baseline ${fmtUsd(fullYearColaRaw * drcMult)}/yr from ${fmtUsd(baseAnnual)}/yr base).`,
+      },
     };
   }
 
   if (isLockedActuals) {
     track.wasSuspendedPriorYear = false;
-    return { gross: 0, effectiveMode: 'off', status: 'Off' };
+    return {
+      gross: 0,
+      effectiveMode: 'off',
+      status: 'Off',
+      breakdown: {
+        base_annual: 0,
+        base_source: 'none',
+        cola_annual_rate: 0,
+        cola_cumulative_factor: 1,
+        cola_adjusted_annual: 0,
+        drc_months_accrued: 0,
+        drc_percent: 0,
+        drc_multiplier: 1,
+        annualized_with_drc: 0,
+        paid_months: 0,
+        gross_paid: 0,
+        is_manual_override: false,
+        formula_summary: `${taxYear} locked actuals: $0 Social Security.`,
+      },
+    };
   }
 
   // Voluntary suspension ("Susp")
@@ -720,17 +1254,37 @@ function computePersonSsYear(params: ComputePersonSsYearParams): {
       track.suspendedMonths = Math.min(36, track.suspendedMonths + preBirthSuspMonths);
       track.wasSuspendedPriorYear = false;
       const drcMult = 1 + track.suspendedMonths * (0.08 / 12);
+      const drcPct = Number(((track.suspendedMonths * 2) / 3).toFixed(1));
       const drcPctStr = formatDrcPercent(track.suspendedMonths);
       const paidMonths = 13 - birthMonth;
-      const annualizedWithDrc = fullYearCola * drcMult;
-      const gross = monthly > 0 ? round0(annualizedWithDrc * (paidMonths / 12)) : 0;
+      const annualizedWithDrcRaw = fullYearColaRaw * drcMult;
+      const annualizedWithDrc = round0(annualizedWithDrcRaw);
+      const gross = baseAnnual > 0 ? round0(annualizedWithDrcRaw * (paidMonths / 12)) : 0;
       return {
         gross,
         effectiveMode: 'suspended',
         status:
-          monthly <= 0
+          baseAnnual <= 0
             ? 'Benefit pending'
-            : `${paidMonths} mos (+${drcPctStr}% DRC · Age 70)`,
+            : `${paidMonths} mos (+${drcPctStr}% DRC · +${ssColaLabel})`,
+        breakdown: {
+          base_annual: round0(baseAnnual),
+          base_source: baseSource,
+          cola_annual_rate: ssCola.annualRate,
+          cola_cumulative_factor: ssColaFactor,
+          cola_adjusted_annual: fullYearColaRounded,
+          drc_months_accrued: track.suspendedMonths,
+          drc_percent: drcPct,
+          drc_multiplier: drcMult,
+          annualized_with_drc: annualizedWithDrc,
+          paid_months: paidMonths,
+          gross_paid: gross,
+          is_manual_override: false,
+          formula_summary:
+            baseAnnual <= 0
+              ? 'Enter Gross Monthly Benefit in Setup to project Age 70 resumption.'
+              : `Base ${fmtUsd(baseAnnual)} (${baseSourceLabel}) × ${ssColaFactor.toFixed(4)} (COLA: ${ssCola.shortDescription}) × ${drcMult.toFixed(2)} (+${drcPctStr}% DRC, ${track.suspendedMonths} mos) = ${fmtUsd(annualizedWithDrc)}/yr × ${paidMonths}/12 mos (${birthMonthShort}–Dec) = ${fmtUsd(gross)}`,
+        },
       };
     }
 
@@ -740,26 +1294,97 @@ function computePersonSsYear(params: ComputePersonSsYearParams): {
       const suspMonthsThisYear = 13 - birthMonth;
       track.suspendedMonths = Math.min(36, track.suspendedMonths + suspMonthsThisYear);
       track.wasSuspendedPriorYear = true;
+      const drcMult = 1 + track.suspendedMonths * (0.08 / 12);
+      const drcPct = Number(((track.suspendedMonths * 2) / 3).toFixed(1));
+      const drcPctStr = formatDrcPercent(track.suspendedMonths);
       const gross =
-        monthly > 0 && paidMonths > 0 ? round0(fullYearCola * (paidMonths / 12)) : 0;
+        baseAnnual > 0 && paidMonths > 0 ? round0(fullYearColaRaw * (paidMonths / 12)) : 0;
       const status =
         paidMonths > 0
-          ? `${paidMonths} mos (Susp ${birthMonthShort})`
-          : `Suspended (Susp ${birthMonthShort} · +8%/yr)`;
-      return { gross, effectiveMode: 'suspended', status };
+          ? `${paidMonths} mos (Susp ${birthMonthShort} · +${ssColaLabel})`
+          : `Susp ${birthMonthShort} (+${drcPctStr}% DRC · +${ssColaLabel})`;
+      const paidWindow = paidMonths > 0 ? `Jan–${preBirthEndShort}` : '0 mos';
+      return {
+        gross,
+        effectiveMode: 'suspended',
+        status,
+        breakdown: {
+          base_annual: round0(baseAnnual),
+          base_source: baseSource,
+          cola_annual_rate: ssCola.annualRate,
+          cola_cumulative_factor: ssColaFactor,
+          cola_adjusted_annual: fullYearColaRounded,
+          drc_months_accrued: track.suspendedMonths,
+          drc_percent: drcPct,
+          drc_multiplier: drcMult,
+          annualized_with_drc: round0(fullYearColaRaw * drcMult),
+          paid_months: paidMonths,
+          gross_paid: gross,
+          is_manual_override: false,
+          formula_summary:
+            baseAnnual <= 0
+              ? 'Enter Gross Monthly Benefit in Setup to project FRA suspension.'
+              : `Base ${fmtUsd(baseAnnual)} (${baseSourceLabel}) × ${ssColaFactor.toFixed(4)} (${ssCola.shortDescription}) = ${fmtUsd(fullYearColaRounded)}/yr × ${paidMonths}/12 mos (${paidWindow}) = ${fmtUsd(gross)} · Susp ${birthMonthShort}–Dec (+${suspMonthsThisYear} DRC mos = +${drcPctStr}%)`,
+        },
+      };
     }
 
     if (taxYear > fraYear && taxYear < age70Year) {
-      // Full suspension year (FRA < year < age 70)
+      // Full suspension year (FRA < year < age 70): $0 paid, COLA compounds, +12 DRC mos (+8%)
       track.suspendedMonths = Math.min(36, track.suspendedMonths + 12);
       track.wasSuspendedPriorYear = true;
-      return { gross: 0, effectiveMode: 'suspended', status: 'Suspended (+8%/yr DRC)' };
+      const drcMult = 1 + track.suspendedMonths * (0.08 / 12);
+      const drcPct = Number(((track.suspendedMonths * 2) / 3).toFixed(1));
+      const drcPctStr = formatDrcPercent(track.suspendedMonths);
+      const accruedAnnualized = round0(fullYearColaRaw * drcMult);
+      return {
+        gross: 0,
+        effectiveMode: 'suspended',
+        status: `Susp (+${drcPctStr}% DRC · +${ssColaLabel})`,
+        breakdown: {
+          base_annual: round0(baseAnnual),
+          base_source: baseSource,
+          cola_annual_rate: ssCola.annualRate,
+          cola_cumulative_factor: ssColaFactor,
+          cola_adjusted_annual: fullYearColaRounded,
+          drc_months_accrued: track.suspendedMonths,
+          drc_percent: drcPct,
+          drc_multiplier: drcMult,
+          annualized_with_drc: accruedAnnualized,
+          paid_months: 0,
+          gross_paid: 0,
+          is_manual_override: false,
+          formula_summary:
+            baseAnnual <= 0
+              ? `Suspended (${taxYear}): +12 DRC mos accrued (${track.suspendedMonths} mos = +${drcPctStr}%).`
+              : `Suspended (0 mos paid) · COLA compounds: ${fmtUsd(baseAnnual)} × ${ssColaFactor.toFixed(4)} (${ssCola.shortDescription}) = ${fmtUsd(fullYearColaRounded)}/yr · Accrued DRC: ${track.suspendedMonths} mos (+${drcPctStr}%) → ${fmtUsd(accruedAnnualized)}/yr accrued`,
+        },
+      };
     }
 
     if (taxYear < fraYear) {
       // Pre-FRA cannot accrue voluntary suspension DRCs
       track.wasSuspendedPriorYear = false;
-      return { gross: 0, effectiveMode: 'suspended', status: 'Pre-FRA (No DRC)' };
+      return {
+        gross: 0,
+        effectiveMode: 'suspended',
+        status: 'Pre-FRA (No DRC)',
+        breakdown: {
+          base_annual: round0(baseAnnual),
+          base_source: baseSource,
+          cola_annual_rate: ssCola.annualRate,
+          cola_cumulative_factor: ssColaFactor,
+          cola_adjusted_annual: fullYearColaRounded,
+          drc_months_accrued: track.suspendedMonths,
+          drc_percent: Number(((track.suspendedMonths * 2) / 3).toFixed(1)),
+          drc_multiplier: 1 + track.suspendedMonths * (0.08 / 12),
+          annualized_with_drc: fullYearColaRounded,
+          paid_months: 0,
+          gross_paid: 0,
+          is_manual_override: false,
+          formula_summary: `${taxYear} is prior to FRA (${fraYear}); voluntary suspension DRCs begin at FRA.`,
+        },
+      };
     }
 
     // Years strictly after age 70: SSA does not allow voluntary suspension past age 70
@@ -769,27 +1394,57 @@ function computePersonSsYear(params: ComputePersonSsYearParams): {
   const justResumed = track.wasSuspendedPriorYear && track.suspendedMonths > 0;
   track.wasSuspendedPriorYear = false;
   const drcMult = 1 + track.suspendedMonths * (0.08 / 12);
+  const drcPct = Number(((track.suspendedMonths * 2) / 3).toFixed(1));
   const drcPctStr = formatDrcPercent(track.suspendedMonths);
-  const gross = monthly > 0 ? round0(fullYearCola * drcMult) : 0;
+  const annualizedWithDrc = round0(fullYearColaRaw * drcMult);
+  const gross = baseAnnual > 0 ? annualizedWithDrc : 0;
   const status =
-    monthly <= 0
+    baseAnnual <= 0
       ? 'Benefit pending'
       : taxYear === age70Year && track.suspendedMonths > 0
-      ? `Full yr (+${drcPctStr}% DRC)`
+      ? `12 mos (+${drcPctStr}% DRC · +${ssColaLabel})`
       : justResumed
-      ? `Resumed (+${drcPctStr}% DRC)`
+      ? `Resumed (+${drcPctStr}% DRC · +${ssColaLabel})`
       : track.suspendedMonths > 0
-      ? `+${drcPctStr}% DRC · +${ssColaLabel} COLA`
+      ? `12 mos (+${drcPctStr}% DRC · +${ssColaLabel})`
       : yearsFromSetupBase > 0
       ? `+${ssColaLabel} COLA`
-      : `${setupBaseYear} Exact`;
+      : `${baseShortYr} Exact`;
 
-  return { gross, effectiveMode: 'on', status };
+  const formulaSummary =
+    baseAnnual <= 0
+      ? 'Enter Gross Monthly Benefit in Setup to project Social Security.'
+      : yearsFromSetupBase === 0
+      ? `Base ${fmtUsd(baseAnnual)} (${baseSourceLabel}) = ${fmtUsd(gross)}/yr (${setupBaseYear} exact baseline).`
+      : track.suspendedMonths > 0
+      ? `Base ${fmtUsd(baseAnnual)} (${baseSourceLabel}) × ${ssColaFactor.toFixed(4)} (COLA: ${ssCola.shortDescription}) × ${drcMult.toFixed(2)} (+${drcPctStr}% DRC, ${track.suspendedMonths} mos) = ${fmtUsd(gross)}/yr (Full 12 mos)`
+      : `Base ${fmtUsd(baseAnnual)} (${baseSourceLabel}) × ${ssColaFactor.toFixed(4)} (COLA: ${ssCola.shortDescription}) = ${fmtUsd(gross)}/yr (Full 12 mos)`;
+
+  return {
+    gross,
+    effectiveMode: 'on',
+    status,
+    breakdown: {
+      base_annual: round0(baseAnnual),
+      base_source: baseSource,
+      cola_annual_rate: ssCola.annualRate,
+      cola_cumulative_factor: ssColaFactor,
+      cola_adjusted_annual: fullYearColaRounded,
+      drc_months_accrued: track.suspendedMonths,
+      drc_percent: drcPct,
+      drc_multiplier: drcMult,
+      annualized_with_drc: annualizedWithDrc,
+      paid_months: baseAnnual > 0 ? 12 : 0,
+      gross_paid: gross,
+      is_manual_override: false,
+      formula_summary: formulaSummary,
+    },
+  };
 }
 
 /**
  * Runs the 4-layer deterministic annual calculation sequence (Module 3 §3)
- * across the entire 6-year rolling horizon purely from constant inputs,
+ * across the entire rolling horizon purely from constant inputs,
  * carrying forward stock basis, AAA, and SS DRC credits.
  */
 export function calculateSixYearPlan(
@@ -953,7 +1608,8 @@ export function calculateSixYearPlan(
       billW2,
       primaryAge,
       ssWageBase,
-      scale,
+      yr.tax_year,
+      setup.assumptions.inflation_rate,
       activeEmployerPsRate,
       setup.has_401k_or_ira
     );
@@ -961,7 +1617,8 @@ export function calculateSixYearPlan(
       debraW2,
       spouseAge,
       ssWageBase,
-      scale,
+      yr.tax_year,
+      setup.assumptions.inflation_rate,
       activeEmployerPsRate,
       setup.has_401k_or_ira && setup.filing_status === 'married_filing_jointly'
     );
@@ -973,17 +1630,52 @@ export function calculateSixYearPlan(
         : 0;
 
     // If detailed 1120-S Pension/Profit-Sharing input is supplied, derive Employer 401(k) PS cleanly as (total pension - DBP)
-    const employer401kTotal =
+    const isDetailedPensionInput =
       scorpIn.use_detailed_1120s_deductions &&
-      scorpIn.pension_profit_sharing_input !== undefined
-        ? Math.max(0, round0(scorpIn.pension_profit_sharing_input - effectiveDbpDeduction))
-        : setup.has_scorp
-        ? debra401k.employerProfitSharing + bill401k.employerProfitSharing
+      scorpIn.pension_profit_sharing_input !== undefined;
+    const employer401kTotal = isDetailedPensionInput
+      ? Math.max(0, round0(scorpIn.pension_profit_sharing_input! - effectiveDbpDeduction))
+      : setup.has_scorp
+      ? debra401k.employerProfitSharing + bill401k.employerProfitSharing
+      : 0;
+    const employer401kUncappedTotal = isDetailedPensionInput
+      ? employer401kTotal
+      : setup.has_scorp
+      ? debra401k.rawEmployerProfitSharing + bill401k.rawEmployerProfitSharing
+      : 0;
+    const employer401kCappedBy415c =
+      !isDetailedPensionInput &&
+      setup.has_scorp &&
+      (bill401k.cappedBy415c || debra401k.cappedBy415c);
+    const any415cCompCap =
+      !isDetailedPensionInput &&
+      setup.has_scorp &&
+      (bill401k.cappedByCompLimit || debra401k.cappedByCompLimit);
+    const any415cDollarCap =
+      !isDetailedPensionInput &&
+      setup.has_scorp &&
+      (bill401k.cappedByDollarLimit || debra401k.cappedByDollarLimit);
+    const employer401kCapReason: NonNullable<Form1040Outputs['employer_401k_cap_reason']> =
+      isDetailedPensionInput
+        ? 'detailed_input'
+        : !employer401kCappedBy415c
+        ? 'none'
+        : any415cCompCap && any415cDollarCap
+        ? 'both'
+        : any415cCompCap
+        ? 'comp_100pct'
+        : 'dollar_cap';
+    const employer401kCatchupRecharacterized =
+      !isDetailedPensionInput && setup.has_scorp
+        ? bill401k.catchUpRecharacterized + debra401k.catchUpRecharacterized
         : 0;
+    const employer401kEffectiveRate =
+      combinedW2ForFica > 0 ? employer401kTotal / combinedW2ForFica : 0;
+    const employer401kLimit415c = bill401k.limit415c;
 
     let employerPayrollTaxes = 0;
     let ordinaryIncome1120s = 0;
-    const pteTaxPaidByState: Record<string, number> = {};
+    let pteTaxPaidByState: Record<string, number> = {};
     let pteTaxPaidTotal = 0;
     const stockBasisBeginning: number = !setup.has_scorp
       ? 0
@@ -1189,10 +1881,8 @@ export function calculateSixYearPlan(
       }
 
       // Active state filings evaluated consistently across Layer 1 (entity PTE) and Layer 4 (state tax/credits)
-      const activeStateFilingsForPte =
-        setup.multi_state_active || resolvedSetupSplit.activeStates.length > 1
-          ? yr.state_filings
-          : yr.state_filings.slice(0, 1);
+      const multiStatePteActive =
+        setup.multi_state_active || resolvedSetupSplit.activeStates.length > 1;
 
       // State PTE entity-level taxes (deductible on federal Form 1120-S when elected):
       // - Locked actuals (e.g., 2025 filed return): strictly require setup.has_pte, pte_election_active, and state_pte_elected.
@@ -1200,46 +1890,39 @@ export function calculateSixYearPlan(
       const allowYearPte = yr.is_locked_actuals
         ? Boolean(setup.has_pte && scorpIn.pte_election_active)
         : true;
-      if (allowYearPte && prePteOrdinaryIncome > 0) {
-        for (const sf of activeStateFilingsForPte) {
-          const rule = STATE_TAX_RULES[sf.state_code];
-          if (sf.state_pte_elected && rule?.pteAvailable) {
-            const effApp = getEffectiveApportionment(
-              sf.state_code,
-              sf.state_apportionment_factor
-            );
-            const apportioned = prePteOrdinaryIncome * effApp;
-            const pteAmt = round0(Math.max(0, apportioned * rule.pteRate));
-            pteTaxPaidByState[sf.state_code] = pteAmt;
-            pteTaxPaidTotal += pteAmt;
-          }
-        }
-      }
+      const pteResult = computeScorpEntityPteTax({
+        prePteOrdinaryIncome,
+        stateFilings: yr.state_filings,
+        multiStateActive: multiStatePteActive,
+        allowYearPte,
+        getEffectiveApportionment,
+        stateTaxRules: STATE_TAX_RULES,
+        roundResult: 'whole',
+      });
+      pteTaxPaidByState = pteResult.pteTaxPaidByState;
+      pteTaxPaidTotal = pteResult.pteTaxPaidTotal;
+      ordinaryIncome1120s = pteResult.postPteOrdinaryIncome;
 
-      ordinaryIncome1120s = round0(prePteOrdinaryIncome - pteTaxPaidTotal);
-
-      // IRC §1367(a) / Form 7203 Stock Basis ordering:
+      // IRC §1367(a) / Form 7203 Stock Basis ordering (single shared formula with Working P&L):
       // 1. Beginning Stock Basis + Income items (K-1 Ordinary Profit + Schedule K Interest) + Capital Contributions
       // 2. Minus Shareholder Distributions -> Excess over available basis is Form 8949 Capital Gain
       // 3. Minus Nondeductible Expenses & Ordinary Losses (reducing remaining basis, not below $0)
       const capContrib = Math.max(0, scorpIn.capital_contributions || 0);
       const schedKInterest = Math.max(0, scorpIn.schedule_k_interest_income || 0);
       const nondeductibleExp = Math.max(0, scorpIn.schedule_k_nondeductible_expenses || 0);
-      stockBasisAdditions = Math.max(0, ordinaryIncome1120s) + schedKInterest + capContrib;
-
-      const basisBeforeDist = stockBasisBeginning + stockBasisAdditions;
-      if (scorpIn.scorp_distributions_total > Math.max(0, basisBeforeDist)) {
-        excessDistributionCapGain = round0(
-          scorpIn.scorp_distributions_total - Math.max(0, basisBeforeDist)
-        );
-      }
-      const basisAfterDist = Math.max(0, basisBeforeDist - scorpIn.scorp_distributions_total);
-      const lossReduction = ordinaryIncome1120s < 0 ? Math.abs(ordinaryIncome1120s) : 0;
-      stockBasisReductions =
-        scorpIn.scorp_distributions_total + nondeductibleExp + lossReduction;
-      stockBasisEnding = round0(
-        Math.max(0, basisAfterDist - nondeductibleExp - lossReduction)
-      );
+      const basisResult = computeForm7203StockBasis({
+        beginningBasis: stockBasisBeginning,
+        k1OrdinaryIncome: ordinaryIncome1120s,
+        schedKInterest,
+        capitalContributions: capContrib,
+        distributions: scorpIn.scorp_distributions_total,
+        nondeductibleExpenses: nondeductibleExp,
+        roundResult: 'whole',
+      });
+      stockBasisAdditions = basisResult.stockBasisAdditions;
+      excessDistributionCapGain = basisResult.excessDistributionCapitalGain;
+      stockBasisReductions = basisResult.stockBasisReductions;
+      stockBasisEnding = basisResult.endingStockBasis;
 
       // State-conformity Form 7203 basis ordering (Treas. Reg. §1.1367-1(f)):
       // Because state entity PTE tax is nondeductible for state income tax purposes, state K-1 income
@@ -1330,11 +2013,11 @@ export function calculateSixYearPlan(
 
     // Independent per-person Social Security schedules:
     // - Locked actuals year stays completely independent of current Setup changes (except explicit per-year test overrides).
-    // - Current / Setup Tax Year applies exact Setup monthly inputs * 12 (0% COLA markup).
-    // - Forecast years >= Current Tax Year + 1 compound by ss_cola_rate (default 2.6%).
-    const ssColaRate = setup.assumptions.ss_cola_rate ?? 0.026;
-    const ssColaFactor = Math.pow(1 + ssColaRate, yearsFromSetupBase);
-    const ssColaLabel = `${Number((ssColaRate * 100).toFixed(1))}%`;
+    // - Current / Setup Tax Year applies exact Setup monthly inputs * 12 (or explicit 2026 manual override strictly for 2026 only).
+    // - Forecast years >= Current Tax Year + 1 always compound from Setup monthly_benefit * 12 (Annualized Exact)
+    //   using confirmed 2027 statutory COLA (default 3.6%) and forward COLA (default 2.6% in 2028+),
+    //   applying annual COLAs during voluntary suspension as well as active claiming.
+    const ssCola = computeCumulativeSsCola(setupBaseYear, yr.tax_year, setup);
 
     // Primary Taxpayer Social Security schedule
     const billRequestedMode: SsYearMode = yr.is_locked_actuals
@@ -1355,8 +2038,7 @@ export function calculateSixYearPlan(
       taxYear: yr.tax_year,
       setupBaseYear,
       yearsFromSetupBase,
-      ssColaFactor,
-      ssColaLabel,
+      ssCola,
       isLockedActuals: yr.is_locked_actuals,
       requestedMode: billRequestedMode,
       overrideAmount: f1040In.ss_bill_override,
@@ -1365,11 +2047,13 @@ export function calculateSixYearPlan(
     const billSsMode = billSsResult.effectiveMode;
     const primarySsGross = billSsResult.gross;
     const primarySsStatus = billSsResult.status;
+    const primarySsBreakdown = billSsResult.breakdown;
 
     // Spouse Social Security schedule (active when Married Filing Jointly)
     let debraSsMode: SsYearMode = 'off';
     let spouseSsGross = 0;
     let spouseSsStatus = setup.filing_status === 'married_filing_jointly' ? 'Off' : 'N/A';
+    let spouseSsBreakdown: PersonSsYearBreakdown | undefined;
 
     if (setup.filing_status === 'married_filing_jointly') {
       const spouseFallbackBirthYear = setup.spouse_birth_year ?? setup.primary_birth_year;
@@ -1391,8 +2075,7 @@ export function calculateSixYearPlan(
         taxYear: yr.tax_year,
         setupBaseYear,
         yearsFromSetupBase,
-        ssColaFactor,
-        ssColaLabel,
+        ssCola,
         isLockedActuals: yr.is_locked_actuals,
         requestedMode: debraRequestedMode,
         overrideAmount: f1040In.ss_debra_override,
@@ -1401,6 +2084,7 @@ export function calculateSixYearPlan(
       debraSsMode = debraSsResult.effectiveMode;
       spouseSsGross = debraSsResult.gross;
       spouseSsStatus = debraSsResult.status;
+      spouseSsBreakdown = debraSsResult.breakdown;
     }
 
     const combinedIndividualSs = primarySsGross + spouseSsGross;
@@ -1555,10 +2239,15 @@ export function calculateSixYearPlan(
     );
     const ordinaryTaxableIncome = Math.max(0, taxableIncome - preferentialIncome);
 
+    const yearFederalBrackets = resolveFederalBracketsForYear(
+      yr.tax_year,
+      setup.filing_status,
+      setup.assumptions.inflation_rate
+    );
     const ordinaryResult = computeProgressiveTax(
       ordinaryTaxableIncome,
-      BASE_BRACKETS_2025[setup.filing_status],
-      scale,
+      yearFederalBrackets,
+      1,
       true
     );
 
@@ -1624,6 +2313,21 @@ export function calculateSixYearPlan(
         ? 'No Medicare enrollment selected'
         : irmaaEval.tier;
 
+    // Roth IRA MAGI Phase-Out & W-2 / SE Earned-Income Eligibility Guardrail (IRS Pub. 590-A)
+    const rothEarnedIncome = Math.max(
+      0,
+      round0(taxableW2Box1 + Math.max(0, solePropNetProfit - halfSeTaxDeduction))
+    );
+    const rothEval = computeRothIraEligibility({
+      taxYear: yr.tax_year,
+      filingStatus: setup.filing_status,
+      magi: currentYearMagi,
+      earnedIncome: rothEarnedIncome,
+      primaryAge,
+      spouseAge,
+      inflationRate: setup.assumptions.inflation_rate,
+    });
+
     const form1040Out: Form1040Outputs = {
       primary_ss_gross: primarySsGross,
       spouse_ss_gross: spouseSsGross,
@@ -1631,6 +2335,8 @@ export function calculateSixYearPlan(
       spouse_ss_mode: debraSsMode,
       primary_ss_status: primarySsStatus,
       spouse_ss_status: spouseSsStatus,
+      primary_ss_breakdown: primarySsBreakdown,
+      spouse_ss_breakdown: spouseSsBreakdown,
       social_security_gross_effective: effectiveSsGross,
       social_security_taxable: ssTaxable,
       sehi_medicare_premiums_effective: sehiMedicarePremiumsEffective,
@@ -1645,6 +2351,12 @@ export function calculateSixYearPlan(
       employer_401k_bill: bill401k.employerProfitSharing,
       employer_401k_total: employer401kTotal,
       employer_401k_rate_applied: activeEmployerPsRate,
+      employer_401k_uncapped_total: employer401kUncappedTotal,
+      employer_401k_capped_by_415c: employer401kCappedBy415c,
+      employer_401k_cap_reason: employer401kCapReason,
+      employer_401k_effective_rate: employer401kEffectiveRate,
+      employer_401k_catchup_recharacterized: employer401kCatchupRecharacterized,
+      employer_401k_limit_415c: employer401kLimit415c,
       dbp_and_ps_tax_reduction: dbpAndPsTaxReduction,
       personal_fica_tax: personalFicaTax,
       total_income: totalIncome,
@@ -1657,6 +2369,9 @@ export function calculateSixYearPlan(
       preferential_income: preferentialIncome,
       next_bracket_headroom: ordinaryResult.nextBracketHeadroom,
       next_bracket_rate: ordinaryResult.nextBracketRate,
+      marginal_bracket_floor: ordinaryResult.marginalBracketFloor,
+      marginal_bracket_ceiling: ordinaryResult.marginalBracketCeiling,
+      marginal_bracket_income_in_band: ordinaryResult.marginalBracketIncomeInBand,
       federal_income_tax: federalIncomeTax,
       niit_tax: niitTax,
       marginal_tax_rate: marginalTaxRate,
@@ -1676,6 +2391,16 @@ export function calculateSixYearPlan(
       irmaa_annual_surcharge: totalIrmaaSurcharge,
       primary_medicare_base_annual: primaryMedicareBaseAnnual,
       spouse_medicare_base_annual: spouseMedicareBaseAnnual,
+      roth_ira_phaseout_start: rothEval.phaseOutStart,
+      roth_ira_phaseout_end: rothEval.phaseOutEnd,
+      roth_ira_statutory_max_primary: rothEval.primaryMax,
+      roth_ira_statutory_max_spouse: rothEval.spouseMax,
+      roth_ira_statutory_max_total: rothEval.combinedMax,
+      roth_ira_magi_allowed_total: rothEval.magiAllowedTotal,
+      roth_ira_earned_income: rothEval.earnedIncome,
+      roth_ira_allowable_total: rothEval.allowableTotal,
+      roth_ira_phaseout_cushion: rothEval.phaseOutCushion,
+      roth_ira_status: rothEval.status,
     };
 
     // ------------------------------------------------------------------

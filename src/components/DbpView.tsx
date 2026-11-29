@@ -3,6 +3,8 @@ import {
   AlertTriangle,
   ArrowRight,
   CheckCircle2,
+  Eye,
+  EyeOff,
   Lock,
   PauseCircle,
   ShieldAlert,
@@ -116,11 +118,62 @@ export const DbpView: React.FC<DbpViewProps> = ({
   } | null>(null);
   const [presetBanner, setPresetBanner] = useState<string | null>(null);
   const [customGrowthOpen, setCustomGrowthOpen] = useState<boolean>(false);
+  const [showPostTerminationYears, setShowPostTerminationYears] = useState<boolean>(false);
 
   const waterfall = useMemo(
     () => computeDbpActuarialWaterfall(setup, years, computed),
     [setup, years, computed]
   );
+
+  const { activeRows, postTerminationRows, terminationYear } = useMemo(() => {
+    if (!setup.has_dbp || waterfall.rows.length === 0) {
+      return {
+        activeRows: waterfall.rows,
+        postTerminationRows: [] as typeof waterfall.rows,
+        terminationYear: null as number | null,
+      };
+    }
+
+    let lastNonTerminatedIdx = -1;
+    for (let i = waterfall.rows.length - 1; i >= 0; i--) {
+      if (waterfall.rows[i].dbpStatus !== 'terminated') {
+        lastNonTerminatedIdx = i;
+        break;
+      }
+    }
+
+    if (lastNonTerminatedIdx < 0 || lastNonTerminatedIdx >= waterfall.rows.length - 1) {
+      return {
+        activeRows: waterfall.rows,
+        postTerminationRows: [] as typeof waterfall.rows,
+        terminationYear: null as number | null,
+      };
+    }
+
+    return {
+      activeRows: waterfall.rows.slice(0, lastNonTerminatedIdx + 1),
+      postTerminationRows: waterfall.rows.slice(lastNonTerminatedIdx + 1),
+      terminationYear: waterfall.rows[lastNonTerminatedIdx].taxYear,
+    };
+  }, [setup.has_dbp, waterfall.rows]);
+
+  const hasHiddenPostTerminationYears =
+    postTerminationRows.length > 0 && !showPostTerminationYears;
+  const visibleRows = hasHiddenPostTerminationYears ? activeRows : waterfall.rows;
+
+  const postTermRangeLabel = useMemo(() => {
+    if (postTerminationRows.length === 0) return '';
+    const first = postTerminationRows[0].taxYear;
+    const last = postTerminationRows[postTerminationRows.length - 1].taxYear;
+    return first === last ? `${first}` : `${first}–${last}`;
+  }, [postTerminationRows]);
+
+  const visibleRangeLabel = useMemo(() => {
+    if (visibleRows.length === 0) return '';
+    const first = visibleRows[0].taxYear;
+    const last = visibleRows[visibleRows.length - 1].taxYear;
+    return first === last ? `${first}` : `${first}–${last}`;
+  }, [visibleRows]);
 
   const config = waterfall.config;
   const anchorYear = years[0]?.tax_year ?? setup.anchor_actuals_year;
@@ -343,11 +396,11 @@ export const DbpView: React.FC<DbpViewProps> = ({
             Defined Benefit Plan (DBP) &amp; Retirement
           </h1>
           <p className="text-xs text-slate-500 mt-1">
-            Interactive IRC §415(b) / §417(e) / §404(o) actuarial waterfall &amp; rolling High-3 engine ({years[0]?.tax_year}–{years[years.length - 1]?.tax_year}), bi-directionally synced with the Six-Year Horizon.
+            Interactive IRC §415(b) / §417(e) / §404(o) actuarial waterfall &amp; rolling High-3 engine ({years[0]?.tax_year}–{years[years.length - 1]?.tax_year}), bi-directionally synced with the Seven-Year Horizon.
           </p>
         </div>
 
-        <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg overflow-x-auto max-w-full">
+        <div className="no-print-screen inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg overflow-x-auto max-w-full">
           {years.map((y) => (
             <button
               key={y.tax_year}
@@ -374,7 +427,7 @@ export const DbpView: React.FC<DbpViewProps> = ({
               Defined Benefit Plan is currently inactive for this profile
             </div>
             <p className="text-xs text-slate-600">
-              Enable DBP modeling to run the §415(b) High-3 actuarial waterfall, test IRC §404 deduction ceilings, and sync planned contributions with the Six-Year Horizon.
+              Enable DBP modeling to run the §415(b) High-3 actuarial waterfall, test IRC §404 deduction ceilings, and sync planned contributions with the Seven-Year Horizon.
             </p>
           </div>
           <button
@@ -417,16 +470,16 @@ export const DbpView: React.FC<DbpViewProps> = ({
         <div className="px-5 py-4 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div>
             <h2 className="text-sm font-semibold text-slate-900">
-              Interactive Actuarial Waterfall &amp; High-3 Engine ({years[0]?.tax_year}–{years[years.length - 1]?.tax_year})
+              Interactive Actuarial Waterfall &amp; High-3 Engine ({visibleRangeLabel || `${years[0]?.tax_year}–${years[years.length - 1]?.tax_year}`})
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Click any unlocked W-2 Salary or Planned DBP cell to edit live; changes sync bi-directionally with the Six-Year Horizon and tax engine.
+              Click any unlocked W-2 Salary or Planned DBP cell to edit live; changes sync bi-directionally with the Seven-Year Horizon and tax engine.
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 text-xs text-slate-600">
             <div>
-              <span className="text-slate-500">6-Yr Planned DBP:</span>{' '}
+              <span className="text-slate-500">{years.length}-Yr Planned DBP:</span>{' '}
               <strong className="font-mono tabular-nums text-slate-900">
                 {formatCurrency(waterfall.totalSixYearPlannedDbp)}
               </strong>
@@ -454,9 +507,9 @@ export const DbpView: React.FC<DbpViewProps> = ({
 
         {/* Editable Schedule SB Baselines */}
         <div className="px-5 py-3.5 bg-slate-50/70 border-b border-slate-200">
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
             <NumericField
-              label="Historical High-3 W-2 (Schedule SB)"
+              label="Historical High-3 W-2 (Sch SB)"
               fieldCode="historical_high_3_w2"
               prefix="$"
               step={1000}
@@ -475,6 +528,37 @@ export const DbpView: React.FC<DbpViewProps> = ({
               onChange={(v) => updateActuarialConfig({ boy_assets_anchor: Math.max(0, Math.round(v)) })}
               helperText={`Beginning trust market value (${anchorYear})`}
             />
+            <div>
+              <NumericField
+                label={`${anchorYear} EOY / ${anchorYear + 1} BOY Assets`}
+                fieldCode="eoy_assets_anchor_override"
+                prefix="$"
+                step={5000}
+                min={0}
+                value={config.eoy_assets_anchor_override ?? waterfall.rows[0]?.eoyAssets ?? 0}
+                onChange={(v) =>
+                  updateActuarialConfig({
+                    eoy_assets_anchor_override: Math.max(0, Math.round(v)),
+                  })
+                }
+                helperText={
+                  config.eoy_assets_anchor_override !== null &&
+                  config.eoy_assets_anchor_override !== undefined
+                    ? `Actual ${anchorYear} EOY / ${anchorYear + 1} BOY baseline`
+                    : `Auto-compounded from ${anchorYear} BOY`
+                }
+              />
+              {config.eoy_assets_anchor_override !== null &&
+                config.eoy_assets_anchor_override !== undefined && (
+                  <button
+                    type="button"
+                    onClick={() => updateActuarialConfig({ eoy_assets_anchor_override: null })}
+                    className="no-print-screen mt-1 text-[10px] font-medium text-teal-800 hover:text-teal-950 underline"
+                  >
+                    Reset to Auto ({anchorYear} BOY + Growth + DBP)
+                  </button>
+                )}
+            </div>
             <NumericField
               label={`${anchorYear} Plan Year`}
               fieldCode="plan_year_anchor"
@@ -516,7 +600,7 @@ export const DbpView: React.FC<DbpViewProps> = ({
         </div>
 
         {/* Trust Growth Toggle + Actuarial Strategy Presets */}
-        <div className="px-5 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+        <div className="no-print-screen px-5 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
           {/* Trust Growth % Segmented Control */}
           <div className="flex flex-wrap items-center gap-2.5">
             <span className="text-xs font-medium text-slate-700 whitespace-nowrap">
@@ -642,16 +726,31 @@ export const DbpView: React.FC<DbpViewProps> = ({
                 className="flex items-baseline gap-1"
                 title={
                   selectedRow.sehiIncluded > 0
-                    ? `Base W-2 ${formatCurrency(selectedRow.baseW2Salary)} + S-Corp >2% Owner Health (SEHI) ${formatCurrency(selectedRow.sehiIncluded)}`
-                    : 'Pensionable W-2 Box 1 Compensation'
+                    ? `Horizon Cash W-2 ${formatCurrency(selectedRow.baseW2Salary)} + S-Corp >2% Owner Health (SEHI) ${formatCurrency(selectedRow.sehiIncluded)} = W-2 Box 1 Pensionable Comp ${formatCurrency(selectedRow.w2Salary)} (IRS Notice 2008-1)`
+                    : 'Pensionable W-2 Box 1 Compensation (matches Six-Year Horizon)'
                 }
               >
-                <span className="font-sans text-[11px] text-slate-400">
-                  {selectedRow.sehiIncluded > 0 ? 'W-2+SEHI' : 'W-2'}
-                </span>
-                <span className="text-white font-semibold">
-                  {formatCurrency(selectedRow.w2Salary)}
-                </span>
+                {selectedRow.sehiIncluded > 0 ? (
+                  <>
+                    <span className="font-sans text-[11px] text-slate-400">Horizon W-2</span>
+                    <span className="text-slate-200">{formatCurrency(selectedRow.baseW2Salary)}</span>
+                    <span className="text-slate-500">+</span>
+                    <span className="font-sans text-[11px] text-slate-400">SEHI</span>
+                    <span className="text-slate-200">{formatCurrency(selectedRow.sehiIncluded)}</span>
+                    <span className="text-slate-500">=</span>
+                    <span className="font-sans text-[11px] text-slate-400">Box 1</span>
+                    <span className="text-white font-semibold">
+                      {formatCurrency(selectedRow.w2Salary)}
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <span className="font-sans text-[11px] text-slate-400">W-2 Box 1</span>
+                    <span className="text-white font-semibold">
+                      {formatCurrency(selectedRow.w2Salary)}
+                    </span>
+                  </>
+                )}
               </div>
               <ArrowRight className="w-3.5 h-3.5 text-slate-500 shrink-0" aria-hidden="true" />
               <div className="flex items-baseline gap-1">
@@ -682,9 +781,11 @@ export const DbpView: React.FC<DbpViewProps> = ({
               <span className="text-slate-500">=</span>
               <div
                 className="flex items-baseline gap-1"
-                title={`Phased-in §415(b) Ceiling: ${formatCurrency(selectedRow.statutoryCeiling)} · Full 100% §415(b) Ceiling: ${formatCurrency(selectedRow.fullStatutoryCeiling)}`}
+                title={`Current-year ${Math.round(selectedRow.phaseInPct * 100)}% phased-in §415(b) Statutory Ceiling: ${formatCurrency(selectedRow.statutoryCeiling)} · Ultimate 100% §415(b) Ceiling: ${formatCurrency(selectedRow.fullStatutoryCeiling)}`}
               >
-                <span className="font-sans text-[11px] text-slate-400">Ceiling</span>
+                <span className="font-sans text-[11px] text-slate-400">
+                  Ceiling ({Math.round(selectedRow.phaseInPct * 100)}%)
+                </span>
                 <span className="text-white font-semibold">
                   {formatCurrency(selectedRow.statutoryCeiling)}
                 </span>
@@ -692,16 +793,19 @@ export const DbpView: React.FC<DbpViewProps> = ({
               <span className="text-slate-600 px-0.5">|</span>
               <div
                 className="flex items-baseline gap-1"
-                title={`IRC §404(o): min(1.50 × FT ${formatCurrency(selectedRow.fundingTarget)} + TNC ${formatCurrency(selectedRow.targetNormalCost)} = ${formatCurrency(selectedRow.fundingTarget + selectedRow.cushionAmount404o + selectedRow.targetNormalCost)}, 100% §415(b) ${formatCurrency(selectedRow.fullStatutoryCeiling)})`}
+                title={`IRC §404(o) 100% Deductible Cap: min(1.50 × FT ${formatCurrency(selectedRow.fundingTarget)} + TNC ${formatCurrency(selectedRow.targetNormalCost)} = ${formatCurrency(selectedRow.fundingTarget + selectedRow.cushionAmount404o + selectedRow.targetNormalCost)}, 100% §415(b) ${formatCurrency(selectedRow.fullStatutoryCeiling)})`}
               >
-                <span className="font-sans text-[11px] text-slate-400">404(o) Target</span>
+                <span className="font-sans text-[11px] text-slate-400">404(o) Cap</span>
                 <span className="text-white font-semibold">
                   {formatCurrency(selectedRow.deductibleTarget404o)}
                 </span>
               </div>
               <span className="text-slate-500">−</span>
-              <div className="flex items-baseline gap-1">
-                <span className="font-sans text-[11px] text-slate-400">BOY×(1+g)</span>
+              <div
+                className="flex items-baseline gap-1"
+                title={`Pre-Contribution Assets = BOY Assets ${formatCurrency(selectedRow.boyAssets)} + Trust Growth ${formatCurrency(selectedRow.trustGrowthDollars)}`}
+              >
+                <span className="font-sans text-[11px] text-slate-400">Pre-Contrib</span>
                 <span className="text-slate-200">
                   {formatCurrency(selectedRow.preContribAssets)}
                 </span>
@@ -714,6 +818,46 @@ export const DbpView: React.FC<DbpViewProps> = ({
                 </span>
               </div>
             </div>
+            {setup.has_dbp && selectedRow.dbpStatus !== 'terminated' && selectedRow.statutoryCeiling > 0 && (
+              <div className="mt-2 pt-2 border-t border-slate-800/90 text-[11px] text-slate-300 leading-relaxed font-sans">
+                {selectedRow.ceilingOverage > 1 ? (
+                  <>
+                    <span className="font-semibold text-red-300">Ceiling Exceeded ($0 room):</span>{' '}
+                    EOY Assets ({formatCurrency(selectedRow.eoyAssets)}) exceed the{' '}
+                    {Math.round(selectedRow.phaseInPct * 100)}% phased-in Statutory Ceiling (
+                    {formatCurrency(selectedRow.statutoryCeiling)}) by{' '}
+                    <span className="font-mono text-red-200">
+                      +{formatCurrency(selectedRow.ceilingOverage)}
+                    </span>
+                    .{' '}
+                    {selectedRow.fullStatutoryCeiling > selectedRow.statutoryCeiling && (
+                      <>
+                        Dynamic 404 Max ({formatCurrency(selectedRow.dynamic404Max)}) reflects the
+                        IRC §404(o) 100% Cap ({formatCurrency(selectedRow.deductibleTarget404o)}) −
+                        Pre-Contrib Assets ({formatCurrency(selectedRow.preContribAssets)}), leaving{' '}
+                        <span className="font-mono text-teal-200">
+                          {formatCurrency(Math.max(0, selectedRow.headroomTo404Target))}
+                        </span>{' '}
+                        under the 100% Yr-10 cap if the plan continues.
+                      </>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <span className="font-semibold text-teal-200">Ceiling Reconciliation:</span>{' '}
+                    Statutory Ceiling ({formatCurrency(selectedRow.statutoryCeiling)}) − EOY Assets (
+                    {formatCurrency(selectedRow.eoyAssets)}) ={' '}
+                    <span className="font-mono text-white">
+                      {formatCurrency(selectedRow.remainingCeilingRoom)} room
+                    </span>{' '}
+                    ({selectedRow.fundingRatioPct}% of ceiling). Dynamic 404 Max (
+                    {formatCurrency(selectedRow.dynamic404Max)}) = 404(o) Cap (
+                    {formatCurrency(selectedRow.deductibleTarget404o)}) − Pre-Contrib Assets (
+                    {formatCurrency(selectedRow.preContribAssets)}).
+                  </>
+                )}
+              </div>
+            )}
           </div>
         )}
 
@@ -722,20 +866,25 @@ export const DbpView: React.FC<DbpViewProps> = ({
           <table className="w-full table-fixed text-left border-collapse text-xs">
             <colgroup>
               <col className="w-[9.5%]" />
-              <col className="w-[10.5%]" />
-              <col className="w-[9.5%]" />
-              <col className="w-[9.5%]" />
-              <col className="w-[9.5%]" />
-              <col className="w-[9.5%]" />
-              <col className="w-[10.5%]" />
+              <col className="w-[10%]" />
+              <col className="w-[9%]" />
+              <col className="w-[9%]" />
+              <col className="w-[10%]" />
               <col className="w-[9.5%]" />
               <col className="w-[10%]" />
-              <col className="w-[12%]" />
+              <col className="w-[9.5%]" />
+              <col className="w-[9.5%]" />
+              <col className="w-[14%]" />
             </colgroup>
             <thead>
               <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-slate-600">
                 <th className="py-2.5 px-3">Year / Plan Yr</th>
-                <th className="py-2.5 px-2 text-right">W-2 Salary</th>
+                <th
+                  className="py-2.5 px-2 text-right"
+                  title="W-2 Box 1 pensionable compensation (Six-Year Horizon Cash W-2 + S-Corp >2% SEHI per IRS Notice 2008-1)"
+                >
+                  W-2 Box 1 (DBP)
+                </th>
                 <th className="py-2.5 px-2 text-right">Rolling High-3</th>
                 <th className="py-2.5 px-2 text-right">415(b) Annuity</th>
                 <th className="py-2.5 px-2 text-right">BOY Assets</th>
@@ -743,18 +892,18 @@ export const DbpView: React.FC<DbpViewProps> = ({
                 <th className="py-2.5 px-2 text-right">Planned DBP</th>
                 <th className="py-2.5 px-2 text-right">EOY Assets</th>
                 <th className="py-2.5 px-2 text-right">Statutory Ceiling</th>
-                <th className="py-2.5 px-3 text-right">Status</th>
+                <th className="py-2.5 px-3 text-right">Status / Room</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {waterfall.rows.map((row) => {
+              {visibleRows.map((row, rowIdx) => {
                 const isSelected = row.taxYear === yr.tax_year;
                 const isOver404 =
                   !row.isLockedActuals &&
                   setup.has_dbp &&
                   row.dbpStatus !== 'terminated' &&
                   row.plannedDbp > row.dynamic404Max + 1;
-                const isOverCeiling = row.statusCode === 'over_ceiling';
+                const isOverCeiling = row.ceilingOverage > 1;
 
                 return (
                   <tr
@@ -795,12 +944,21 @@ export const DbpView: React.FC<DbpViewProps> = ({
                         (val) => commitSyncedW2Salary(row.taxYear, val, row.sehiIncluded),
                         'text-slate-900 font-medium'
                       )}
-                      <div className="text-[10px] text-slate-400 mt-0.5 font-mono tabular-nums">
-                        {row.isLockedActuals
-                          ? 'Locked'
-                          : row.sehiIncluded > 0
-                          ? `+${formatCurrency(row.sehiIncluded)} SEHI`
-                          : 'Horizon sync'}
+                      <div className="text-[10px] text-slate-400 mt-0.5 font-mono tabular-nums leading-tight">
+                        {row.isLockedActuals ? (
+                          'Locked · Horizon'
+                        ) : row.sehiIncluded > 0 ? (
+                          <>
+                            <span className="text-slate-500">
+                              W-2 {formatCurrency(row.baseW2Salary)}
+                            </span>
+                            <span className="block text-[9.5px] text-slate-400">
+                              +{formatCurrency(row.sehiIncluded)} SEHI
+                            </span>
+                          </>
+                        ) : (
+                          'Horizon sync'
+                        )}
                       </div>
                     </td>
 
@@ -836,17 +994,46 @@ export const DbpView: React.FC<DbpViewProps> = ({
                     </td>
 
                     {/* 5. BOY Assets */}
-                    <td className="py-2.5 px-2 align-top text-right font-mono tabular-nums">
-                      <div className="text-slate-800">{formatCurrency(row.boyAssets)}</div>
+                    <td
+                      className="py-2.5 px-2 align-top text-right font-mono tabular-nums"
+                      title={
+                        row.isAnchorEoyOverridden
+                          ? `Actual ${row.taxYear} EOY set to ${formatCurrency(row.eoyAssets)} (implied ${row.taxYear} trust return ${row.trustGrowthDollars >= 0 ? '+' : ''}${formatCurrency(row.trustGrowthDollars)})`
+                          : row.trustGrowthDollars !== 0
+                          ? `BOY ${formatCurrency(row.boyAssets)} ${row.trustGrowthDollars > 0 ? '+' : ''}${formatCurrency(row.trustGrowthDollars)} growth = Pre-Contrib Assets ${formatCurrency(row.preContribAssets)}`
+                          : undefined
+                      }
+                    >
+                      {rowIdx === 1 && setup.has_dbp && row.dbpStatus !== 'terminated' ? (
+                        renderInlineMatrixCell(
+                          `boy:${row.taxYear}`,
+                          row.boyAssets,
+                          false,
+                          false,
+                          (val) =>
+                            updateActuarialConfig({
+                              eoy_assets_anchor_override: Math.max(0, Math.round(val)),
+                            }),
+                          'text-slate-900 font-medium'
+                        )
+                      ) : (
+                        <div className="text-slate-800">{formatCurrency(row.boyAssets)}</div>
+                      )}
                       {row.trustGrowthDollars !== 0 && (
-                        <div
-                          className={`text-[10px] mt-0.5 ${
-                            row.trustGrowthDollars > 0 ? 'text-emerald-700' : 'text-red-700'
-                          }`}
-                        >
-                          {row.trustGrowthDollars > 0 ? '+' : ''}
-                          {formatCurrency(row.trustGrowthDollars)}
-                        </div>
+                        <>
+                          <div
+                            className={`text-[10px] mt-0.5 ${
+                              row.trustGrowthDollars > 0 ? 'text-emerald-700' : 'text-red-700'
+                            }`}
+                          >
+                            {row.trustGrowthDollars > 0 ? '+' : ''}
+                            {formatCurrency(row.trustGrowthDollars)}
+                            {row.isAnchorEoyOverridden ? ' act.' : ''}
+                          </div>
+                          <div className="text-[10px] text-slate-400 leading-tight">
+                            Pre {formatCurrency(row.preContribAssets)}
+                          </div>
+                        </>
                       )}
                     </td>
 
@@ -855,7 +1042,7 @@ export const DbpView: React.FC<DbpViewProps> = ({
                       className="py-2.5 px-2 align-top text-right font-mono tabular-nums"
                       title={
                         row.deductibleTarget404o > 0
-                          ? `IRC §404(o): min(1.50 × FT ${formatCurrency(row.fundingTarget)} + TNC ${formatCurrency(row.targetNormalCost)}, 100% §415(b) ${formatCurrency(row.fullStatutoryCeiling)}) − Pre-Contrib Assets ${formatCurrency(row.preContribAssets)}`
+                          ? `Dynamic 404 Max = IRC §404(o) 100% Cap (${formatCurrency(row.deductibleTarget404o)}) − Pre-Contrib Assets (${formatCurrency(row.preContribAssets)}) = ${formatCurrency(row.dynamic404Max)}`
                           : undefined
                       }
                     >
@@ -866,7 +1053,13 @@ export const DbpView: React.FC<DbpViewProps> = ({
                       >
                         {formatCurrency(row.dynamic404Max)}
                       </div>
-                      <div className="text-[10px] text-slate-400 mt-0.5">IRC §404(o)</div>
+                      <div className="text-[10px] text-slate-400 mt-0.5">
+                        {row.deductibleTarget404o > 0 &&
+                        row.dbpStatus !== 'terminated' &&
+                        row.dbpStatus !== 'frozen'
+                          ? `Cap ${formatCurrency(row.deductibleTarget404o)}`
+                          : 'IRC §404(o)'}
+                      </div>
                     </td>
 
                     {/* 7. Planned DBP (bi-directionally synced with Horizon) */}
@@ -889,7 +1082,14 @@ export const DbpView: React.FC<DbpViewProps> = ({
                     </td>
 
                     {/* 8. EOY Assets */}
-                    <td className="py-2.5 px-2 align-top text-right font-mono tabular-nums">
+                    <td
+                      className="py-2.5 px-2 align-top text-right font-mono tabular-nums"
+                      title={
+                        row.statutoryCeiling > 0 && row.dbpStatus !== 'terminated'
+                          ? `EOY Assets ${formatCurrency(row.eoyAssets)} = ${row.fundingRatioPct}% of Statutory Ceiling (${formatCurrency(row.statutoryCeiling)})`
+                          : undefined
+                      }
+                    >
                       <div
                         className={`font-semibold ${
                           isOverCeiling ? 'text-red-700' : 'text-slate-900'
@@ -897,28 +1097,35 @@ export const DbpView: React.FC<DbpViewProps> = ({
                       >
                         {formatCurrency(row.eoyAssets)}
                       </div>
-                      <div className="text-[10px] text-slate-400 mt-0.5">
-                        {row.rolloverOutAmount > 0
+                      <div
+                        className={`text-[10px] mt-0.5 ${
+                          isOverCeiling ? 'text-red-700 font-medium' : 'text-slate-400'
+                        }`}
+                      >
+                        {row.rolloverOutAmount > 0 && !isOverCeiling
                           ? 'Est. rollover'
                           : row.dbpStatus === 'terminated'
                           ? 'Rolled out'
                           : row.statutoryCeiling > 0
-                          ? `${row.fundingRatioPct}% funded`
+                          ? `${row.fundingRatioPct}% of ceiling`
                           : '—'}
                       </div>
                     </td>
 
                     {/* 9. Statutory Ceiling */}
-                    <td className="py-2.5 px-2 align-top text-right font-mono tabular-nums">
+                    <td
+                      className="py-2.5 px-2 align-top text-right font-mono tabular-nums"
+                      title={`Current-year ${Math.round(row.phaseInPct * 100)}% phased-in §415(b) Ceiling: ${formatCurrency(row.statutoryCeiling)} (100% ultimate §415(b) Ceiling: ${formatCurrency(row.fullStatutoryCeiling)})`}
+                    >
                       <div className="text-slate-900 font-medium">
                         {formatCurrency(row.statutoryCeiling)}
                       </div>
                       <div className="text-[10px] text-slate-400 mt-0.5">
-                        ×{row.factor417e.toFixed(2)} unisex
+                        {Math.round(row.phaseInPct * 100)}% · ×{row.factor417e.toFixed(2)}
                       </div>
                     </td>
 
-                    {/* 10. Status */}
+                    {/* 10. Status / Room */}
                     <td
                       className="py-2.5 px-3 align-top text-right"
                       title={row.statusNote}
@@ -926,16 +1133,22 @@ export const DbpView: React.FC<DbpViewProps> = ({
                       <div className="flex justify-end text-[11px] leading-snug">
                         {renderStatusIndicator(row.statusCode, row.statusLabel)}
                       </div>
-                      <div className="text-[10px] text-slate-500 mt-0.5 leading-tight truncate">
-                        {row.statusCode === 'over_ceiling'
-                          ? `+${formatCurrency(Math.abs(row.headroomToCeiling))}`
-                          : row.statusCode === 'over_404'
-                          ? `+${formatCurrency(row.plannedDbp - row.dynamic404Max)}`
-                          : row.dbpStatus === 'terminated' || row.statusCode === 'inactive'
-                          ? row.statusNote
-                          : row.statutoryCeiling > 0
-                          ? `${formatCurrency(Math.max(0, row.headroomToCeiling))} room`
-                          : '—'}
+                      <div className="text-[10px] text-slate-500 mt-0.5 leading-tight font-mono tabular-nums">
+                        {isOverCeiling ? (
+                          <span className="text-red-700 font-medium">
+                            $0 room · +{formatCurrency(row.ceilingOverage)} over
+                          </span>
+                        ) : row.statusCode === 'over_404' ? (
+                          <span className="text-red-700 font-medium">
+                            +{formatCurrency(row.plannedDbp - row.dynamic404Max)} over 404
+                          </span>
+                        ) : row.dbpStatus === 'terminated' || row.statusCode === 'inactive' ? (
+                          <span className="font-sans">{row.statusNote}</span>
+                        ) : row.statutoryCeiling > 0 ? (
+                          `${formatCurrency(row.remainingCeilingRoom)} room`
+                        ) : (
+                          '—'
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -944,32 +1157,43 @@ export const DbpView: React.FC<DbpViewProps> = ({
             </tbody>
             <tfoot>
               <tr className="bg-slate-50 border-t border-slate-200 font-mono tabular-nums text-[11px] font-semibold text-slate-800">
-                <td className="py-2.5 px-3 font-sans text-slate-700">6-Yr Summary</td>
-                <td className="py-2.5 px-2 text-right">
-                  {formatCurrency(waterfall.rows.reduce((s, r) => s + r.w2Salary, 0))}
+                <td className="py-2.5 px-3 font-sans text-slate-700">
+                  {hasHiddenPostTerminationYears
+                    ? `Active Summary (${visibleRangeLabel})`
+                    : `${visibleRows.length}-Yr Summary`}
                 </td>
-                <td className="py-2.5 px-2 text-right text-slate-500">
-                  {formatCurrency(
-                    waterfall.rows.reduce((m, r) => Math.max(m, r.rollingHigh3), 0)
+                <td className="py-2.5 px-2 text-right">
+                  <div>{formatCurrency(visibleRows.reduce((s, r) => s + r.w2Salary, 0))}</div>
+                  {visibleRows.some((r) => r.sehiIncluded > 0) && (
+                    <div className="text-[9.5px] font-normal text-slate-500 mt-0.5">
+                      W-2 {formatCurrency(visibleRows.reduce((s, r) => s + r.baseW2Salary, 0))}
+                    </div>
                   )}
                 </td>
                 <td className="py-2.5 px-2 text-right text-slate-500">
                   {formatCurrency(
-                    waterfall.rows.reduce((m, r) => Math.max(m, r.annuity415b), 0)
+                    visibleRows.reduce((m, r) => Math.max(m, r.rollingHigh3), 0)
+                  )}
+                </td>
+                <td className="py-2.5 px-2 text-right text-slate-500">
+                  {formatCurrency(
+                    visibleRows.reduce((m, r) => Math.max(m, r.annuity415b), 0)
                   )}
                 </td>
                 <td className="py-2.5 px-2 text-right text-slate-400">—</td>
                 <td className="py-2.5 px-2 text-right text-teal-900">
-                  {formatCurrency(waterfall.totalSixYearDynamic404Room)}
+                  {formatCurrency(visibleRows.reduce((s, r) => s + r.dynamic404Max, 0))}
                 </td>
                 <td className="py-2.5 px-2 text-right text-slate-900">
-                  {formatCurrency(waterfall.totalSixYearPlannedDbp)}
+                  {formatCurrency(visibleRows.reduce((s, r) => s + r.plannedDbp, 0))}
                 </td>
                 <td className="py-2.5 px-2 text-right text-teal-900">
                   {formatCurrency(waterfall.projectedExitRollover)}
                 </td>
                 <td className="py-2.5 px-2 text-right text-slate-800">
-                  {formatCurrency(waterfall.peakStatutoryCeiling)}
+                  {formatCurrency(
+                    visibleRows.reduce((m, r) => Math.max(m, r.statutoryCeiling), 0)
+                  )}
                 </td>
                 <td className="py-2.5 px-3 text-right font-sans text-[11px]">
                   {waterfall.overCeilingYearCount > 0 || waterfall.overLimitYearCount > 0 ? (
@@ -985,6 +1209,49 @@ export const DbpView: React.FC<DbpViewProps> = ({
             </tfoot>
           </table>
         </div>
+
+        {/* Compact Toggle Bar for Post-Termination Years (Preserves Full 6-Year Engine State) */}
+        {postTerminationRows.length > 0 && (
+          <div className="no-print-screen px-4 py-2 bg-slate-50/70 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+            <span>
+              {hasHiddenPostTerminationYears ? (
+                <>
+                  Plan terminates in{' '}
+                  <span className="font-mono font-medium text-slate-700">{terminationYear}</span> ·
+                  Post-termination years{' '}
+                  <span className="font-mono font-medium text-slate-700">{postTermRangeLabel}</span>{' '}
+                  ($0 DBP · Terminated) hidden from this table and retained in the Seven-Year Schedule.
+                </>
+              ) : (
+                <>
+                  Showing post-termination years{' '}
+                  <span className="font-mono font-medium text-slate-700">{postTermRangeLabel}</span>{' '}
+                  ($0 DBP · Terminated after{' '}
+                  <span className="font-mono font-medium text-slate-700">{terminationYear}</span>{' '}
+                  exit).
+                </>
+              )}
+            </span>
+            <button
+              type="button"
+              onClick={() => setShowPostTerminationYears((prev) => !prev)}
+              aria-expanded={showPostTerminationYears}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium text-teal-800 bg-white border border-slate-200 rounded hover:bg-teal-50/60 hover:border-teal-300 transition-colors whitespace-nowrap shrink-0"
+            >
+              {hasHiddenPostTerminationYears ? (
+                <>
+                  <Eye className="w-3 h-3 shrink-0" aria-hidden="true" />
+                  <span>Show {postTermRangeLabel}</span>
+                </>
+              ) : (
+                <>
+                  <EyeOff className="w-3 h-3 shrink-0" aria-hidden="true" />
+                  <span>Hide {postTermRangeLabel}</span>
+                </>
+              )}
+            </button>
+          </div>
+        )}
       </section>
 
       {/* ================================================================= */}
@@ -992,7 +1259,7 @@ export const DbpView: React.FC<DbpViewProps> = ({
       {/* ================================================================= */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {/* Defined Benefit Plan Controls */}
-        <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
+        <div className="print-card-avoid-break bg-white border border-slate-200 rounded-lg p-5 space-y-4">
           <div className="flex items-center justify-between gap-3">
             <h2 className="text-sm font-semibold text-slate-900">
               Defined Benefit Plan Details ({yr.tax_year})
@@ -1065,7 +1332,7 @@ export const DbpView: React.FC<DbpViewProps> = ({
               value={dbp.dbp_actual_contribution}
               disabled={isLocked || !setup.has_dbp}
               onChange={(v) => updateDbp({ dbp_actual_contribution: v })}
-              helperText="Synced bi-directionally with Actuarial Matrix & Six-Year Horizon"
+              helperText="Synced bi-directionally with Actuarial Matrix & Seven-Year Horizon"
             />
 
             <NumericField
@@ -1104,7 +1371,7 @@ export const DbpView: React.FC<DbpViewProps> = ({
         </div>
 
         {/* Qualified Plans & Annuities */}
-        <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
+        <div className="print-card-avoid-break bg-white border border-slate-200 rounded-lg p-5 space-y-4">
           <div className="flex items-center justify-between gap-3">
             <h2 className="text-sm font-semibold text-slate-900">
               Qualified Plans (401(k) / IRA) &amp; Annuities ({yr.tax_year})

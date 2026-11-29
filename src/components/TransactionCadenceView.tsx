@@ -71,8 +71,10 @@ import {
 import { evaluateAllPlanningGoals } from '../engine/planningGoals';
 import { getPersonNames } from '../engine/scheduleCatalog';
 import { formatCurrency, formatCurrencyExact } from '../utils/format';
+import { evaluateMathExpression } from '../utils/mathExpression';
 import { CpaPrintPackageModal } from './CpaPrintPackageModal';
 import { PlanningGoalsPanel } from './PlanningGoalsPanel';
+import { usePrintExport } from '../context/PrintExportContext';
 
 const HIDE_EXCL_ZERO_STORAGE_KEY = 'rolling-tax-planner-hide-excl-zero-v1';
 
@@ -232,6 +234,11 @@ export const TransactionCadenceView: React.FC<TransactionCadenceViewProps> = ({
   exportingShadowReturn,
 }) => {
   const [activeEdit, setActiveEdit] = useState<ActiveInlineEdit | null>(null);
+  const [cellValidationError, setCellValidationError] = useState<{
+    key: string;
+    message: string;
+  } | null>(null);
+  const skipNextBlurCommitRef = useRef(false);
   const [showImportPanel, setShowImportPanel] = useState(cadenceState.transactions.length === 0);
   const [pasteText, setPasteText] = useState('');
   const [isDragOver, setIsDragOver] = useState(false);
@@ -240,6 +247,9 @@ export const TransactionCadenceView: React.FC<TransactionCadenceViewProps> = ({
   const [showAuditDrawer, setShowAuditDrawer] = useState(false);
   const [auditCategoryFilter, setAuditCategoryFilter] = useState<'all' | AuditRowCategory>('all');
   const [showCadenceDrawer, setShowCadenceDrawer] = useState(true);
+  const { isPrintingScreen } = usePrintExport();
+  const effectiveShowAuditDrawer = isPrintingScreen || showAuditDrawer;
+  const effectiveShowCadenceDrawer = isPrintingScreen || showCadenceDrawer;
   const [streamFilter, setStreamFilter] = useState<StreamFilterTab>('all');
   const [streamSearch, setStreamSearch] = useState('');
   const [hideExcludedZeroRows, setHideExcludedZeroRows] = useState<boolean>(() => {
@@ -653,6 +663,7 @@ export const TransactionCadenceView: React.FC<TransactionCadenceViewProps> = ({
     mode: CadenceForecastMode,
     currentRemaining: number
   ) => {
+    setCellValidationError((prev) => (prev?.key === `stream:${streamKey}` ? null : prev));
     onUpdateCadenceState((prev) => ({
       ...prev,
       stream_overrides: {
@@ -665,25 +676,28 @@ export const TransactionCadenceView: React.FC<TransactionCadenceViewProps> = ({
       pnl_line_overrides: clearPnlOverridesForStreamKeys(prev.pnl_line_overrides, [streamKey]),
     }));
     if (mode === 'manual') {
+      skipNextBlurCommitRef.current = false;
       setActiveEdit({ key: `stream:${streamKey}`, draft: String(round2(currentRemaining)) });
     }
   };
 
   const handleStreamManualAmountCommit = (streamKey: string, draft: string) => {
-    const parsed = parseNumericInput(draft);
+    const evalRes = evaluateMathExpression(draft);
     setActiveEdit(null);
-    if (parsed === null) return;
+    if (!evalRes.ok || !Number.isFinite(evalRes.value)) return;
+    setCellValidationError((prev) => (prev?.key === `stream:${streamKey}` ? null : prev));
     onUpdateCadenceState((prev) => ({
       ...prev,
       stream_overrides: {
         ...prev.stream_overrides,
-        [streamKey]: { mode: 'manual', manual_remaining: parsed },
+        [streamKey]: { mode: 'manual', manual_remaining: evalRes.value },
       },
       pnl_line_overrides: clearPnlOverridesForStreamKeys(prev.pnl_line_overrides, [streamKey]),
     }));
   };
 
   const handleResetStreamOverride = (streamKey: string) => {
+    setCellValidationError((prev) => (prev?.key === `stream:${streamKey}` ? null : prev));
     onUpdateCadenceState((prev) => {
       const next = { ...prev.stream_overrides };
       delete next[streamKey];
@@ -735,6 +749,7 @@ export const TransactionCadenceView: React.FC<TransactionCadenceViewProps> = ({
   const handleGroupingModeChange = (nextMode: CadenceGroupingMode) => {
     setQuickMergeStreamKey(null);
     setActiveEdit(null);
+    setCellValidationError(null);
     if (streamFilter === 'run_rate' && nextMode === 'category') {
       setStreamFilter('all');
     }
@@ -749,6 +764,7 @@ export const TransactionCadenceView: React.FC<TransactionCadenceViewProps> = ({
     activeMode: CadenceForecastMode,
     detectedMode: Exclude<CadenceForecastMode, 'manual'>
   ) => {
+    setCellValidationError((prev) => (prev?.key === `stream:${streamKey}` ? null : prev));
     onUpdateCadenceState((prev) => {
       const nextOverrides = { ...prev.stream_overrides };
       if (activeMode === 'exp_smooth') {
@@ -821,9 +837,18 @@ export const TransactionCadenceView: React.FC<TransactionCadenceViewProps> = ({
 
   // Two-way P&L table inline edit commit
   const commitPnlEdit = (lineId: PnlLineId, col: PnlEditColumn, draft: string) => {
-    const parsed = parseNumericInput(draft);
+    const parsed =
+      col === 'remaining'
+        ? (() => {
+            const evalRes = evaluateMathExpression(draft);
+            return evalRes.ok && Number.isFinite(evalRes.value) ? evalRes.value : null;
+          })()
+        : parseNumericInput(draft);
     setActiveEdit(null);
     if (parsed === null) return;
+    setCellValidationError((prev) =>
+      prev?.key === `pnl:${lineId}:rem` ? null : prev
+    );
 
     onUpdateCadenceState((prev) => {
       const currentVals = computed.lines[lineId];
@@ -1055,7 +1080,7 @@ export const TransactionCadenceView: React.FC<TransactionCadenceViewProps> = ({
       setPushToast(impact);
       setBannerMessage({
         type: 'push',
-        text: `Pushed ${impact.taxYear} forecast to Six-Year Horizon — Updated ${
+        text: `Pushed ${impact.taxYear} forecast to Seven-Year Horizon — Updated ${
           impact.taxYear
         } K-1: ${formatCurrency(impact.newK1)} (${formatSignedDelta(
           impact.k1Delta
@@ -1066,7 +1091,7 @@ export const TransactionCadenceView: React.FC<TransactionCadenceViewProps> = ({
     } else {
       setBannerMessage({
         type: 'push',
-        text: `Pushed cadence-projected ${pnlState.projection_year} financials to the Six-Year Financial Schedule (Revenue ${formatCurrencyExact(
+        text: `Pushed cadence-projected ${pnlState.projection_year} financials to the Seven-Year Financial Schedule (Revenue ${formatCurrencyExact(
           computed.totalRevenue.projected
         )} · K-1 Profit ${formatCurrencyExact(
           computed.ordinaryBusinessIncome.projected
@@ -1122,30 +1147,98 @@ export const TransactionCadenceView: React.FC<TransactionCadenceViewProps> = ({
       accent?: boolean;
       subLabel?: string;
       resetAction?: () => void;
+      allowMathExpression?: boolean;
     }
   ) => {
     const isEditing = activeEdit?.key === editKey;
+    const allowMath = Boolean(options?.allowMathExpression);
+    const activeCellError =
+      cellValidationError?.key === editKey ? cellValidationError.message : null;
+
     if (isEditing) {
-      return (
-        <input
-          type="text"
-          inputMode="decimal"
-          autoFocus
-          value={activeEdit.draft}
-          onChange={(e) => setActiveEdit({ key: editKey, draft: e.target.value })}
-          onFocus={(e) => e.currentTarget.select()}
-          onBlur={() => onCommit(activeEdit.draft)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') {
-              e.preventDefault();
-              onCommit(activeEdit.draft);
-            } else if (e.key === 'Escape') {
-              e.preventDefault();
+      const mathEval = allowMath ? evaluateMathExpression(activeEdit.draft) : null;
+      const liveErrorText =
+        activeCellError ??
+        (mathEval && !mathEval.ok && mathEval.isDefiniteError ? mathEval.error : null);
+      const livePreviewValue =
+        mathEval && mathEval.ok && mathEval.isExpression ? mathEval.value : null;
+
+      const handleAttemptCommit = (trigger: 'enter' | 'blur') => {
+        if (allowMath) {
+          const evalRes = evaluateMathExpression(activeEdit.draft);
+          if (!evalRes.ok || !Number.isFinite(evalRes.value)) {
+            const errMsg = `${evalRes.ok ? 'Invalid math expression' : evalRes.error} — kept ${formatCurrencyExact(value)}`;
+            setCellValidationError({ key: editKey, message: errMsg });
+            if (trigger === 'blur') {
               setActiveEdit(null);
             }
-          }}
-          className="w-full max-w-[96px] px-1.5 py-0.5 text-right text-[11px] font-mono tabular-nums bg-white border border-teal-700 rounded text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-700/20"
-        />
+            return;
+          }
+          setCellValidationError((prev) => (prev?.key === editKey ? null : prev));
+        }
+        if (trigger === 'enter') {
+          skipNextBlurCommitRef.current = true;
+        }
+        onCommit(activeEdit.draft);
+      };
+
+      return (
+        <div className="inline-flex flex-col items-end">
+          <input
+            type="text"
+            inputMode={allowMath ? 'text' : 'decimal'}
+            autoFocus
+            aria-invalid={Boolean(liveErrorText)}
+            placeholder={allowMath ? 'e.g. 3 * 8600' : undefined}
+            value={activeEdit.draft}
+            onChange={(e) => {
+              setActiveEdit({ key: editKey, draft: e.target.value });
+              setCellValidationError((prev) => (prev?.key === editKey ? null : prev));
+            }}
+            onFocus={(e) => e.currentTarget.select()}
+            onBlur={() => {
+              if (skipNextBlurCommitRef.current) {
+                skipNextBlurCommitRef.current = false;
+                return;
+              }
+              handleAttemptCommit('blur');
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                handleAttemptCommit('enter');
+              } else if (e.key === 'Escape') {
+                e.preventDefault();
+                skipNextBlurCommitRef.current = true;
+                setActiveEdit(null);
+                setCellValidationError((prev) => (prev?.key === editKey ? null : prev));
+              }
+            }}
+            className={`w-full ${
+              allowMath ? 'min-w-[118px] max-w-[168px]' : 'max-w-[96px]'
+            } px-1.5 py-0.5 text-right text-[11px] font-mono tabular-nums bg-white border rounded text-slate-900 focus:outline-none focus:ring-2 ${
+              liveErrorText
+                ? 'border-red-500 focus:ring-red-500/20'
+                : 'border-teal-700 focus:ring-teal-700/20'
+            }`}
+          />
+          {livePreviewValue !== null && !liveErrorText && (
+            <div
+              aria-live="polite"
+              className="mt-0.5 text-[10px] font-mono tabular-nums text-teal-800 bg-teal-50/90 border border-teal-200/80 rounded px-1.5 py-0.5 whitespace-nowrap"
+            >
+              = {formatCurrencyExact(livePreviewValue)}
+            </div>
+          )}
+          {liveErrorText && (
+            <div
+              role="alert"
+              className="mt-0.5 text-[10px] font-sans text-red-700 bg-red-50 border border-red-200 rounded px-1.5 py-0.5 max-w-[188px] text-right leading-tight"
+            >
+              {liveErrorText}
+            </div>
+          )}
+        </div>
       );
     }
 
@@ -1153,15 +1246,39 @@ export const TransactionCadenceView: React.FC<TransactionCadenceViewProps> = ({
       <div className="inline-flex flex-col items-end">
         <button
           type="button"
-          onClick={() => setActiveEdit({ key: editKey, draft: String(round2(value)) })}
-          title="Click to edit inline"
+          onClick={() => {
+            skipNextBlurCommitRef.current = false;
+            setCellValidationError((prev) => (prev?.key === editKey ? null : prev));
+            setActiveEdit({ key: editKey, draft: String(round2(value)) });
+          }}
+          title={
+            allowMath
+              ? 'Click to edit inline (supports math e.g. 3 * 8600)'
+              : 'Click to edit inline'
+          }
           className={`group inline-flex items-center justify-end gap-0.5 px-1 py-0.5 -mr-1 rounded hover:bg-teal-50/80 transition-colors font-mono tabular-nums text-[11px] whitespace-nowrap ${
             options?.bold ? 'font-semibold text-slate-900' : 'text-slate-800'
           } ${options?.accent ? 'text-teal-900' : ''}`}
         >
-          <Pencil className="w-2.5 h-2.5 text-teal-600/0 group-hover:text-teal-600/80 transition-opacity shrink-0" />
+          <Pencil className="no-print-screen w-2.5 h-2.5 text-teal-600/0 group-hover:text-teal-600/80 transition-opacity shrink-0" />
           <span>{formatCurrencyExact(value)}</span>
         </button>
+        {activeCellError && (
+          <div
+            role="alert"
+            className="no-print-screen mt-0.5 inline-flex items-start gap-1 text-[10px] font-sans text-red-700 bg-red-50 border border-red-200 rounded px-1.5 py-0.5 max-w-[196px] text-right leading-tight"
+          >
+            <span>{activeCellError}</span>
+            <button
+              type="button"
+              aria-label="Dismiss validation error"
+              onClick={() => setCellValidationError(null)}
+              className="text-red-500 hover:text-red-800 shrink-0 leading-none"
+            >
+              ×
+            </button>
+          </div>
+        )}
         {(options?.subLabel || options?.resetAction) && (
           <div className="flex items-center gap-1.5 mt-0.5">
             {options?.subLabel && (
@@ -1173,7 +1290,7 @@ export const TransactionCadenceView: React.FC<TransactionCadenceViewProps> = ({
               <button
                 type="button"
                 onClick={options.resetAction}
-                className="text-[10px] text-teal-700 hover:text-teal-900 underline"
+                className="no-print-screen text-[10px] text-teal-700 hover:text-teal-900 underline"
               >
                 Reset
               </button>
@@ -1205,7 +1322,7 @@ export const TransactionCadenceView: React.FC<TransactionCadenceViewProps> = ({
       />
 
       {/* Page Title, Context Metadata & Toolbar Actions */}
-      <div className="no-print flex flex-col xl:flex-row xl:items-end justify-between gap-4">
+      <div className={`${showPrintModal ? 'no-print ' : ''}flex flex-col xl:flex-row xl:items-end justify-between gap-4`}>
         <div className="flex flex-col gap-1">
           <h1 className="text-2xl font-semibold tracking-tight text-slate-900">
             Transaction Cadence Forecaster
@@ -1237,7 +1354,7 @@ export const TransactionCadenceView: React.FC<TransactionCadenceViewProps> = ({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
+        <div className="no-print-screen flex flex-wrap items-center gap-2 shrink-0">
           <button
             type="button"
             onClick={() => setShowImportPanel((v) => !v)}
@@ -1271,25 +1388,25 @@ export const TransactionCadenceView: React.FC<TransactionCadenceViewProps> = ({
             disabled={!canPushForecast}
             title={
               canPushForecast
-                ? `Push projected ${pnlState.projection_year} forecast to the Six-Year Horizon schedule`
-                : 'Import QBO transactions or enter projected figures before pushing to the 6-Year Horizon'
+                ? `Push projected ${pnlState.projection_year} forecast to the Seven-Year Horizon schedule`
+                : 'Import QBO transactions or enter projected figures before pushing to the 7-Year Horizon'
             }
             className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-teal-800 rounded-md hover:bg-teal-900 disabled:opacity-45 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0"
           >
             <Send className="w-3.5 h-3.5" />
-            Push Projected {pnlState.projection_year} to Six-Year Schedule
+            Push Projected {pnlState.projection_year} to Seven-Year Schedule
           </button>
         </div>
       </div>
 
-      {/* Unpushed Forecast vs. Six-Year Horizon Revenue Sync Notice */}
+      {/* Unpushed Forecast vs. Seven-Year Horizon Revenue Sync Notice */}
       {horizonRevenueDrift && (
-        <div className="no-print bg-amber-50 border border-amber-200 rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+        <div className={`${showPrintModal ? 'no-print ' : ''}bg-amber-50 border border-amber-200 rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-3`}>
           <div className="flex items-start gap-2.5 text-xs text-amber-950 min-w-0 flex-1">
             <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
             <span className="leading-snug">
               <strong className="font-semibold">
-                Unpushed {pnlState.projection_year} Revenue Variance vs. Six-Year Horizon:
+                Unpushed {pnlState.projection_year} Revenue Variance vs. Seven-Year Horizon:
               </strong>{' '}
               Cadence Forecast projects{' '}
               <span className="font-mono font-semibold tabular-nums">
@@ -1298,7 +1415,7 @@ export const TransactionCadenceView: React.FC<TransactionCadenceViewProps> = ({
               {hasSecondaryRevenue
                 ? ` (${pCode} ${formatCurrencyExact(cadenceRevenue.caProjected)} · ${sCode} ${formatCurrencyExact(cadenceRevenue.azProjected)})`
                 : ''}{' '}
-              while Six-Year Horizon currently holds{' '}
+              while Seven-Year Horizon currently holds{' '}
               <span className="font-mono font-semibold tabular-nums">
                 {formatCurrency(horizonRevenueDrift.horizonTotal)}
               </span>
@@ -1312,17 +1429,17 @@ export const TransactionCadenceView: React.FC<TransactionCadenceViewProps> = ({
             type="button"
             onClick={handlePush}
             disabled={!canPushForecast}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-teal-800 rounded-md hover:bg-teal-900 disabled:opacity-45 transition-colors whitespace-nowrap shrink-0"
+            className="no-print-screen inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-teal-800 rounded-md hover:bg-teal-900 disabled:opacity-45 transition-colors whitespace-nowrap shrink-0"
           >
             <Send className="w-3.5 h-3.5 shrink-0" />
-            <span>Push Forecast to 6-Year Horizon</span>
+            <span>Push Forecast to 7-Year Horizon</span>
           </button>
         </div>
       )}
 
       {/* Feedback Banner */}
       {bannerMessage && (
-        <div className="no-print bg-emerald-50 border border-emerald-200 rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+        <div className="no-print no-print-screen bg-emerald-50 border border-emerald-200 rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-start gap-2.5 text-xs text-emerald-900">
             <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
             <span>{bannerMessage.text}</span>
@@ -1334,7 +1451,7 @@ export const TransactionCadenceView: React.FC<TransactionCadenceViewProps> = ({
                 onClick={() => onNavigate('horizon')}
                 className="inline-flex items-center gap-1 text-xs font-semibold text-teal-800 hover:text-teal-950 whitespace-nowrap"
               >
-                View Six-Year Horizon
+                View Seven-Year Horizon
                 <ArrowRight className="w-3.5 h-3.5" />
               </button>
             )}
@@ -1353,7 +1470,7 @@ export const TransactionCadenceView: React.FC<TransactionCadenceViewProps> = ({
       {/* Single-File QBO Transaction Ingestion Panel (CSV / XLSX / Paste)  */}
       {/* ================================================================= */}
       {showImportPanel && (
-        <section className="no-print bg-white border border-slate-200 rounded-lg p-5 space-y-4">
+        <section className="no-print no-print-screen bg-white border border-slate-200 rounded-lg p-5 space-y-4">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
               <h2 className="text-sm font-semibold text-slate-900">
@@ -1617,7 +1734,7 @@ export const TransactionCadenceView: React.FC<TransactionCadenceViewProps> = ({
                       <tfoot>
                         <tr className="border-t border-slate-200 bg-slate-50/80 font-semibold text-slate-900">
                           <td colSpan={4} className="py-2 px-3 text-xs">
-                            Net Capital Contributions Added (Syncs to Six-Year Horizon &amp; Stock Basis on Confirm)
+                            Net Capital Contributions Added (Syncs to Seven-Year Horizon &amp; Stock Basis on Confirm)
                           </td>
                           <td className="py-2 px-3 text-right font-mono tabular-nums text-emerald-900 whitespace-nowrap">
                             {formatCurrencyExact(pendingImport.capContrib.total_added)}
@@ -1651,7 +1768,7 @@ export const TransactionCadenceView: React.FC<TransactionCadenceViewProps> = ({
       {/* ================================================================= */}
       {/* QBO Reconciliation Check Banner + Unmapped / Ignored Drawer       */}
       {/* ================================================================= */}
-      <section className="no-print bg-white border border-slate-200 rounded-lg overflow-hidden">
+      <section className={`${showPrintModal ? 'no-print ' : ''}bg-white border border-slate-200 rounded-lg overflow-hidden`}>
         <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <ShieldCheck
@@ -1675,7 +1792,7 @@ export const TransactionCadenceView: React.FC<TransactionCadenceViewProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="no-print-screen flex items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={handleLoadSampleLedger}
@@ -1689,7 +1806,7 @@ export const TransactionCadenceView: React.FC<TransactionCadenceViewProps> = ({
               onClick={() => setShowAuditDrawer((v) => !v)}
               className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-50 border border-slate-200 rounded hover:bg-slate-100 transition-colors whitespace-nowrap"
             >
-              {showAuditDrawer ? (
+              {effectiveShowAuditDrawer ? (
                 <ChevronDown className="w-3.5 h-3.5 text-slate-500" />
               ) : (
                 <ChevronRight className="w-3.5 h-3.5 text-slate-500" />
@@ -1755,13 +1872,13 @@ export const TransactionCadenceView: React.FC<TransactionCadenceViewProps> = ({
         </div>
 
         {/* Expandable Unmapped / Ignored & Internal Transfers Audit Drawer */}
-        {showAuditDrawer && (
+        {effectiveShowAuditDrawer && (
           <div className="border-t border-slate-200 bg-slate-50/60 p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="text-xs text-slate-600">
                 Every transfer, credit card payment, liability payoff, opening balance, duplicate, or unmapped transaction is logged here so zero rows disappear silently.
               </div>
-              <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-200/60 rounded-md">
+              <div className="no-print-screen flex flex-wrap items-center gap-1 p-1 bg-slate-200/60 rounded-md">
                 {(
                   [
                     ['all', `All (${forecast.auditRows.length})`],
@@ -1853,7 +1970,7 @@ export const TransactionCadenceView: React.FC<TransactionCadenceViewProps> = ({
 
       {/* Executive KPI Strip (shows Capital Contributions card beside Member Draws when present) */}
       <div
-        className={`no-print grid grid-cols-1 sm:grid-cols-2 ${
+        className={`${showPrintModal ? 'no-print ' : ''}grid grid-cols-1 sm:grid-cols-2 ${
           showStockBasis &&
           (computed.projectedCapitalContributionsTotal > 0 ||
             bs.capital_contributions_ytd > 0 ||
@@ -1862,7 +1979,7 @@ export const TransactionCadenceView: React.FC<TransactionCadenceViewProps> = ({
             : 'lg:grid-cols-4'
         } gap-4`}
       >
-        <div className="bg-white border border-slate-200 rounded-lg p-4">
+        <div className="print-card-avoid-break bg-white border border-slate-200 rounded-lg p-4">
           <div className="text-xs text-slate-500">
             Projected {cadenceState.projection_year} Gross Receipts
           </div>
@@ -1876,7 +1993,7 @@ export const TransactionCadenceView: React.FC<TransactionCadenceViewProps> = ({
           </div>
         </div>
 
-        <div className="bg-white border border-slate-200 rounded-lg p-4">
+        <div className="print-card-avoid-break bg-white border border-slate-200 rounded-lg p-4">
           <div className="text-xs text-slate-500">Projected 1120-S Ordinary Income</div>
           <div className="text-xl font-bold font-mono tabular-nums text-slate-900 mt-1">
             {formatCurrencyExact(computed.ordinaryBusinessIncome.projected)}
@@ -1889,7 +2006,7 @@ export const TransactionCadenceView: React.FC<TransactionCadenceViewProps> = ({
           </div>
         </div>
 
-        <div className="bg-white border border-slate-200 rounded-lg p-4">
+        <div className="print-card-avoid-break bg-white border border-slate-200 rounded-lg p-4">
           <div className="text-xs text-slate-500">Projected Member Draws</div>
           <div className="text-xl font-bold font-mono tabular-nums text-slate-900 mt-1">
             {formatCurrencyExact(computed.projectedDrawsTotal)}
@@ -1904,7 +2021,7 @@ export const TransactionCadenceView: React.FC<TransactionCadenceViewProps> = ({
           (computed.projectedCapitalContributionsTotal > 0 ||
             bs.capital_contributions_ytd > 0 ||
             forecast.capitalContributions.total_added > 0) && (
-            <div className="bg-white border border-emerald-200 rounded-lg p-4">
+            <div className="print-card-avoid-break bg-white border border-emerald-200 rounded-lg p-4">
               <div className="text-xs text-emerald-800 font-medium">
                 Capital Contributions (Basis Added)
               </div>
@@ -1919,7 +2036,7 @@ export const TransactionCadenceView: React.FC<TransactionCadenceViewProps> = ({
           )}
 
         {showStockBasis && (
-          <div className="bg-white border border-slate-200 rounded-lg p-4">
+          <div className="print-card-avoid-break bg-white border border-slate-200 rounded-lg p-4">
             <div className="text-xs text-slate-500">Projected Ending Stock Basis</div>
             <div
               className={`text-xl font-bold font-mono tabular-nums mt-1 ${
@@ -1944,7 +2061,7 @@ export const TransactionCadenceView: React.FC<TransactionCadenceViewProps> = ({
       </div>
 
       {/* Planning Goals & Guardrails Selector (Live Evaluation + Auto-Included in CPA Package & CSV) */}
-      <div className="no-print">
+      <div className={showPrintModal ? 'no-print' : undefined}>
         <PlanningGoalsPanel
           setup={setup}
           goals={planningGoals}
@@ -1958,7 +2075,7 @@ export const TransactionCadenceView: React.FC<TransactionCadenceViewProps> = ({
       {/* ================================================================= */}
       {/* 1. Interactive Detected Cadence & Remaining-Year Schedule Drawer  */}
       {/* ================================================================= */}
-      <section className="no-print bg-white border border-slate-200 rounded-lg overflow-hidden">
+      <section className={`${showPrintModal ? 'no-print ' : ''}bg-white border border-slate-200 rounded-lg overflow-hidden`}>
         <div className="px-4 py-3.5 border-b border-slate-200 space-y-2.5">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <button
@@ -1966,10 +2083,10 @@ export const TransactionCadenceView: React.FC<TransactionCadenceViewProps> = ({
               onClick={() => setShowCadenceDrawer((v) => !v)}
               className="flex items-start gap-2 text-left min-w-0 flex-1"
             >
-              {showCadenceDrawer ? (
-                <ChevronDown className="w-4 h-4 text-slate-500 mt-0.5 shrink-0" />
+              {effectiveShowCadenceDrawer ? (
+                <ChevronDown className="no-print-screen w-4 h-4 text-slate-500 mt-0.5 shrink-0" />
               ) : (
-                <ChevronRight className="w-4 h-4 text-slate-500 mt-0.5 shrink-0" />
+                <ChevronRight className="no-print-screen w-4 h-4 text-slate-500 mt-0.5 shrink-0" />
               )}
               <div className="min-w-0">
                 <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
@@ -1988,20 +2105,20 @@ export const TransactionCadenceView: React.FC<TransactionCadenceViewProps> = ({
               type="button"
               onClick={handlePush}
               disabled={!canPushForecast}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-teal-800 rounded-md hover:bg-teal-900 disabled:opacity-45 disabled:cursor-not-allowed shadow-xs transition-colors whitespace-nowrap shrink-0"
+              className="no-print-screen inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-teal-800 rounded-md hover:bg-teal-900 disabled:opacity-45 disabled:cursor-not-allowed shadow-xs transition-colors whitespace-nowrap shrink-0"
               title={
                 canPushForecast
-                  ? `Push projected ${pnlState.projection_year} state-split Gross Revenue, Officer W-2, SEHI, Operating Expenses, and Member Draws directly into the Six-Year Horizon schedule`
-                  : 'Import QBO transactions or enter projected figures before pushing to the 6-Year Horizon'
+                  ? `Push projected ${pnlState.projection_year} state-split Gross Revenue, Officer W-2, SEHI, Operating Expenses, and Member Draws directly into the Seven-Year Horizon schedule`
+                  : 'Import QBO transactions or enter projected figures before pushing to the 7-Year Horizon'
               }
             >
               <Send className="w-3.5 h-3.5 shrink-0" />
-              <span>Push Forecast to 6-Year Horizon</span>
+              <span>Push Forecast to 7-Year Horizon</span>
             </button>
           </div>
 
           {pushToast && (
-            <div className="bg-emerald-50 border border-emerald-200 rounded-md px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-emerald-900">
+            <div className="no-print-screen bg-emerald-50 border border-emerald-200 rounded-md px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-emerald-900">
               <div className="flex items-center gap-2 min-w-0">
                 <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
                 <span className="leading-snug">
@@ -2028,7 +2145,7 @@ export const TransactionCadenceView: React.FC<TransactionCadenceViewProps> = ({
                   onClick={() => onNavigate('horizon')}
                   className="inline-flex items-center gap-1 font-semibold text-teal-800 hover:text-teal-950 whitespace-nowrap"
                 >
-                  <span>View 6-Year Horizon</span>
+                  <span>View 7-Year Horizon</span>
                   <ArrowRight className="w-3.5 h-3.5" />
                 </button>
                 <button
@@ -2044,7 +2161,7 @@ export const TransactionCadenceView: React.FC<TransactionCadenceViewProps> = ({
           )}
 
           {showCadenceDrawer && (
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+            <div className="no-print-screen flex flex-wrap items-center justify-between gap-2 pt-0.5">
               <div className="relative">
                 <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
@@ -2104,7 +2221,7 @@ export const TransactionCadenceView: React.FC<TransactionCadenceViewProps> = ({
         )}
 
         {showCadenceDrawer && (
-          <div className="px-5 py-2.5 bg-white border-b border-slate-200 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="no-print-screen px-5 py-2.5 bg-white border-b border-slate-200 flex flex-wrap items-center justify-between gap-3 text-xs">
             <div className="flex flex-wrap items-center gap-2.5">
               {/* Group by P&L Category vs Granular Streams View Switch */}
               <div
@@ -2221,7 +2338,7 @@ export const TransactionCadenceView: React.FC<TransactionCadenceViewProps> = ({
 
         {/* Collapsible Payee / Description Aliases Panel */}
         {showCadenceDrawer && showAliasPanel && (
-          <div className="px-5 py-4 bg-slate-50/70 border-b border-slate-200 space-y-3">
+          <div className="no-print-screen px-5 py-4 bg-slate-50/70 border-b border-slate-200 space-y-3">
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div>
                 <h3 className="text-xs font-semibold text-slate-900 flex items-center gap-1.5">
@@ -2382,7 +2499,7 @@ export const TransactionCadenceView: React.FC<TransactionCadenceViewProps> = ({
 
         {/* Monthly Exponential Smoothing Controls Toolbar */}
         {showCadenceDrawer && (
-          <div className="px-5 py-2.5 bg-slate-50/80 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="no-print-screen px-5 py-2.5 bg-slate-50/80 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3 text-xs">
             <div className="flex flex-wrap items-center gap-3">
               <div className="flex items-center gap-2">
                 <ExpSmoothHoverTooltip>
@@ -2477,7 +2594,7 @@ export const TransactionCadenceView: React.FC<TransactionCadenceViewProps> = ({
           </div>
         )}
 
-        {showCadenceDrawer && (
+        {effectiveShowCadenceDrawer && (
           <div className="max-h-[540px] overflow-y-auto overflow-x-hidden">
             {filteredStreams.length === 0 ? (
               <div className="py-10 px-6 text-center text-xs text-slate-500">
@@ -2852,6 +2969,7 @@ export const TransactionCadenceView: React.FC<TransactionCadenceViewProps> = ({
                             {
                               bold: s.effectiveRemainingAmount !== 0,
                               accent: s.activeMode === 'cadence' || s.activeMode === 'exp_smooth',
+                              allowMathExpression: true,
                             }
                           )}
                         </td>
@@ -3016,7 +3134,7 @@ export const TransactionCadenceView: React.FC<TransactionCadenceViewProps> = ({
                                   type="button"
                                   onClick={() => handleResetStreamOverride(s.streamKey)}
                                   title="Reset to auto-detected cadence"
-                                  className="text-[10px] font-medium text-teal-700 hover:text-teal-900 underline whitespace-nowrap"
+                                  className="no-print-screen text-[10px] font-medium text-teal-700 hover:text-teal-900 underline whitespace-nowrap"
                                 >
                                   Reset
                                 </button>
@@ -3033,7 +3151,7 @@ export const TransactionCadenceView: React.FC<TransactionCadenceViewProps> = ({
           </div>
         )}
 
-        {showCadenceDrawer && (
+        {effectiveShowCadenceDrawer && (
           <div className="px-4 py-2.5 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3">
             <div className="text-[11px] text-slate-600 flex flex-wrap items-center gap-x-3 gap-y-1">
               <span>
@@ -3073,13 +3191,13 @@ export const TransactionCadenceView: React.FC<TransactionCadenceViewProps> = ({
               disabled={!canPushForecast}
               title={
                 canPushForecast
-                  ? `Push projected ${pnlState.projection_year} forecast to the Six-Year Horizon schedule`
-                  : 'Import QBO transactions or enter projected figures before pushing to the 6-Year Horizon'
+                  ? `Push projected ${pnlState.projection_year} forecast to the Seven-Year Horizon schedule`
+                  : 'Import QBO transactions or enter projected figures before pushing to the 7-Year Horizon'
               }
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-teal-800 rounded-md hover:bg-teal-900 disabled:opacity-45 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0"
+              className="no-print-screen inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-teal-800 rounded-md hover:bg-teal-900 disabled:opacity-45 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0"
             >
               <Send className="w-3.5 h-3.5 shrink-0" />
-              <span>Push Forecast to 6-Year Horizon</span>
+              <span>Push Forecast to 7-Year Horizon</span>
             </button>
           </div>
         )}
@@ -3088,7 +3206,7 @@ export const TransactionCadenceView: React.FC<TransactionCadenceViewProps> = ({
       {/* ================================================================= */}
       {/* 2. Profit & Loss Projection Table (Form 1120-S Structure)         */}
       {/* ================================================================= */}
-      <section className="no-print bg-white border border-slate-200 rounded-lg overflow-hidden">
+      <section className={`${showPrintModal ? 'no-print ' : ''}bg-white border border-slate-200 rounded-lg overflow-hidden`}>
         <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-sm font-semibold text-slate-900">
@@ -3168,6 +3286,7 @@ export const TransactionCadenceView: React.FC<TransactionCadenceViewProps> = ({
                                 vals.remaining,
                                 (d) => commitPnlEdit(item.id, 'remaining', d),
                                 {
+                                  allowMathExpression: true,
                                   subLabel: hasRemOv
                                     ? 'Manual'
                                     : (item.id === 'dbp_contribution' ||
@@ -3361,6 +3480,40 @@ export const TransactionCadenceView: React.FC<TransactionCadenceViewProps> = ({
                 );
               })}
 
+              {/* Entity-Level State PTE Tax Deduction (when elected — shared formula with Seven-Year Horizon) */}
+              {computed.pteEntityTaxDeduction > 0 && (
+                <tr className="bg-teal-50/40 border-t border-slate-200 text-xs text-teal-950">
+                  <td className="py-2 px-4 align-top">
+                    <div className="font-medium text-teal-950">
+                      Less: Entity-Level State PTE Tax Deduction
+                    </div>
+                    <div className="text-[11px] text-teal-800/80 mt-0.5">
+                      Form 1120-S Line 12 Taxes &amp; Licenses (shared with Seven-Year Horizon ·{' '}
+                      {Object.entries(computed.pteEntityTaxByState)
+                        .filter(([, amt]) => amt > 0)
+                        .map(([code, amt]) => `${code} ${formatCurrency(amt)}`)
+                        .join(' · ')}
+                      ) · Pre-PTE OBI:{' '}
+                      <span className="font-mono tabular-nums">
+                        {formatCurrencyExact(computed.prePteOrdinaryBusinessIncome.projected)}
+                      </span>
+                    </div>
+                  </td>
+                  <td className="py-2 px-3 text-right align-top font-mono tabular-nums text-slate-400 whitespace-nowrap">
+                    $0.00
+                  </td>
+                  <td className="py-2 px-3 text-right align-top font-mono tabular-nums text-teal-900 whitespace-nowrap">
+                    {formatCurrencyExact(-computed.pteEntityTaxDeduction)}
+                  </td>
+                  <td className="py-2 px-3 text-right align-top font-mono tabular-nums font-semibold text-teal-900 whitespace-nowrap">
+                    {formatCurrencyExact(-computed.pteEntityTaxDeduction)}
+                  </td>
+                  <td className="py-2 px-4 text-right align-top font-mono tabular-nums text-slate-400 whitespace-nowrap">
+                    —
+                  </td>
+                </tr>
+              )}
+
               {/* Form 1120-S Line 22 Ordinary Business Income */}
               <tr className="bg-slate-900 text-white font-semibold">
                 <td className="py-3 px-4 align-top">
@@ -3446,7 +3599,7 @@ export const TransactionCadenceView: React.FC<TransactionCadenceViewProps> = ({
       {/* ================================================================= */}
       {/* 3. Balance Sheet (Schedule L) & Form 7203 Shareholder Stock Basis */}
       {/* ================================================================= */}
-      <section className="no-print space-y-4">
+      <section className={`${showPrintModal ? 'no-print ' : ''}space-y-4`}>
         {showStockBasis && (computed.drawsExceedBasis ? (
           <div className="bg-red-50 border border-red-200 rounded-lg px-5 py-3.5 flex items-start gap-2.5 text-xs text-red-900 leading-relaxed">
             <AlertTriangle className="w-4 h-4 text-red-700 shrink-0 mt-0.5" />
@@ -3490,7 +3643,7 @@ export const TransactionCadenceView: React.FC<TransactionCadenceViewProps> = ({
 
         <div className={`grid grid-cols-1 ${showStockBasis ? 'lg:grid-cols-2' : ''} gap-6 items-stretch`}>
           {/* Left: Schedule L */}
-          <div className="bg-white border border-slate-200 rounded-lg overflow-hidden flex flex-col">
+          <div className="print-card-avoid-break bg-white border border-slate-200 rounded-lg overflow-hidden flex flex-col">
             <div className="px-5 py-3.5 border-b border-slate-200">
               <h2 className="text-sm font-semibold text-slate-900">
                 3A. Balance Sheet Projection (Schedule L)
@@ -3861,7 +4014,7 @@ export const TransactionCadenceView: React.FC<TransactionCadenceViewProps> = ({
         </div>
       </footer>
 
-      {/* Brief confirmation toast after pushing forecast to 6-Year Horizon */}
+      {/* Brief confirmation toast after pushing forecast to 7-Year Horizon */}
       {pushToast && (
         <div
           role="status"
@@ -3872,7 +4025,7 @@ export const TransactionCadenceView: React.FC<TransactionCadenceViewProps> = ({
             <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
             <div className="min-w-0 flex-1 space-y-1">
               <div className="font-semibold text-white">
-                {pushToast.taxYear} Forecast Pushed to 6-Year Horizon
+                {pushToast.taxYear} Forecast Pushed to 7-Year Horizon
               </div>
               <div className="text-[11px] text-slate-200 font-mono tabular-nums leading-relaxed">
                 K-1: {formatCurrency(pushToast.newK1)} ({formatSignedDelta(pushToast.k1Delta)})
@@ -3890,7 +4043,7 @@ export const TransactionCadenceView: React.FC<TransactionCadenceViewProps> = ({
                     }}
                     className="inline-flex items-center gap-1 text-[11px] font-semibold text-teal-300 hover:text-teal-200 transition-colors"
                   >
-                    <span>View 6-Year Horizon</span>
+                    <span>View 7-Year Horizon</span>
                     <ArrowRight className="w-3 h-3" />
                   </button>
                 )}

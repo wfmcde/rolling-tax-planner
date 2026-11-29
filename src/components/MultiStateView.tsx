@@ -389,11 +389,11 @@ export const MultiStateView: React.FC<MultiStateViewProps> = ({
         })}
       </div>
 
-      {/* Six-Year Multi-State Summary Matrix */}
+      {/* Seven-Year Multi-State Summary Matrix */}
       <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
         <div className="px-5 py-3.5 border-b border-slate-200">
           <h2 className="text-sm font-semibold text-slate-900">
-            Six-Year Multi-State Tax &amp; Residency Matrix
+            Seven-Year Multi-State Tax &amp; Residency Matrix
           </h2>
         </div>
         <div className="overflow-x-auto">

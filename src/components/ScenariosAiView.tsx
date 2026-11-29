@@ -158,7 +158,7 @@ export const ScenariosAiView: React.FC<ScenariosAiViewProps> = ({
     <div className="space-y-6">
       <div>
         <h1 className="text-2xl font-semibold tracking-tight text-slate-900">
-          Six-Year Scenarios &amp; Grounded AI Narrative
+          Seven-Year Scenarios &amp; Grounded AI Narrative
         </h1>
         <p className="text-xs text-slate-500 mt-1">
           Module 4 §4 · Deterministic multi-year scenario comparison paired with plain-English explanations strictly anchored to named calculation output fields.
@@ -173,7 +173,7 @@ export const ScenariosAiView: React.FC<ScenariosAiViewProps> = ({
               Select Alternative Forecast Strategy
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Compares your current Baseline against a modeled strategy across the full six-year window ({state.setup.forecast_years[0]}–{state.setup.forecast_years[5]}).
+              Compares your current Baseline against a modeled strategy across the full {baselineComputed.length}-year window ({state.setup.forecast_years[0]}–{state.setup.forecast_years[state.setup.forecast_years.length - 1]}).
             </p>
           </div>
           <button
@@ -222,19 +222,19 @@ export const ScenariosAiView: React.FC<ScenariosAiViewProps> = ({
         {/* Delta KPI Row */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-3 border-t border-slate-200">
           <div>
-            <div className="text-xs text-slate-500">Baseline 6-Year All-In Tax</div>
+            <div className="text-xs text-slate-500">Baseline {baselineComputed.length}-Year All-In Tax</div>
             <div className="mt-1 text-xl font-mono font-semibold tabular-nums text-slate-900">
               {formatCurrency(baseline6YrTax)}
             </div>
           </div>
           <div>
-            <div className="text-xs text-slate-500">Alternative 6-Year All-In Tax</div>
+            <div className="text-xs text-slate-500">Alternative {baselineComputed.length}-Year All-In Tax</div>
             <div className="mt-1 text-xl font-mono font-semibold tabular-nums text-slate-900">
               {formatCurrency(scenario6YrTax)}
             </div>
           </div>
           <div>
-            <div className="text-xs text-slate-500">6-Year Cumulative Tax Impact</div>
+            <div className="text-xs text-slate-500">{baselineComputed.length}-Year Cumulative Tax Impact</div>
             <div
               className={`mt-1 text-xl font-mono font-semibold tabular-nums ${
                 taxDelta <= 0 ? 'text-emerald-700' : 'text-red-700'
@@ -335,7 +335,7 @@ export const ScenariosAiView: React.FC<ScenariosAiViewProps> = ({
       <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
         <div>
           <h2 className="text-sm font-semibold text-slate-900">
-            Grounded Six-Year Tax Narrative &amp; Scenario Briefing
+            Grounded Seven-Year Tax Narrative &amp; Scenario Briefing
           </h2>
           <p className="text-xs text-slate-500 mt-0.5">
             Every dollar figure, rate, and variance is attributed strictly to the deterministic calculation engine outputs above. Acronyms (DBP, PTE, QBI, AAA, AGI, IRMAA) are defined on first use.
@@ -379,7 +379,7 @@ export const ScenariosAiView: React.FC<ScenariosAiViewProps> = ({
 
         {!narrative && !loadingAi && !aiError && (
           <div className="p-4 rounded-md bg-slate-50 border border-slate-200 text-xs text-slate-600 leading-relaxed">
-            Click <strong>Generate Grounded Briefing</strong> to produce a plain-English six-year comparison of your Baseline vs. <strong>{scenarioDef.name}</strong>, anchored directly to your deterministic Form 1040, Form 1120-S, Defined Benefit Plan, and multi-state figures.
+            Click <strong>Generate Grounded Briefing</strong> to produce a plain-English seven-year comparison of your Baseline vs. <strong>{scenarioDef.name}</strong>, anchored directly to your deterministic Form 1040, Form 1120-S, Defined Benefit Plan, and multi-state figures.
           </div>
         )}
       </div>

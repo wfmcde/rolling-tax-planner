@@ -1,6 +1,10 @@
 import type { ComputedTaxYear, SetupConfig, TaxYearRecord } from '../types/tax';
 import { computeDbpActuarialWaterfall, type DbpActuarialYearRow } from './dbpActuarial';
-import { calculateSixYearPlan } from './taxEngine';
+import {
+  calculateSixYearPlan,
+  computePerson401kLimits,
+  resolveStatutory401kLimits,
+} from './taxEngine';
 
 const round0 = (n: number): number => Math.round(n);
 
@@ -33,6 +37,8 @@ export interface Employer401kRoomSummary {
   currentUsedDollars: number;
   remainingRoomDollars: number;
   cappedByActiveDbp: boolean;
+  cappedBy415c?: boolean;
+  effectiveRate?: number;
 }
 
 export interface DbpTopUpRoomSummary {
@@ -113,16 +119,12 @@ function inflationScale(taxYear: number, inflationRate: number): number {
   return Math.pow(1 + Math.max(0, inflationRate), delta);
 }
 
-function computePersonFicaTax(wages: number, ssWageBase: number): number {
-  if (wages <= 0) return 0;
-  return round0(Math.min(wages, ssWageBase) * 0.062 + wages * 0.0145);
-}
-
 function computePersonStatutory401kRoom(
   wages: number,
   age: number | null,
   ssWageBase: number,
-  scale: number,
+  taxYear: number,
+  inflationRate: number,
   maxEmployerRate: number,
   enabled: boolean
 ): {
@@ -137,30 +139,24 @@ function computePersonStatutory401kRoom(
       statutoryEmployerMax: 0,
     };
   }
-  const base402g = Math.round((23500 * scale) / 500) * 500;
-  const catchUp =
-    age !== null && age >= 60 && age <= 63
-      ? Math.round((11250 * scale) / 250) * 250
-      : age !== null && age >= 50
-      ? Math.round((7500 * scale) / 500) * 500
-      : 0;
-  const statutoryEmployeeMax = base402g + catchUp;
+  const limits = resolveStatutory401kLimits(taxYear, age, inflationRate);
+  const statutoryEmployeeMax = limits.employeeTotalLimit;
 
   const safeWages = Math.max(0, wages);
-  const empFica = computePersonFicaTax(safeWages, ssWageBase);
-  const netW2Available = Math.max(0, safeWages - empFica);
-  const wageCappedEmployeeMax = round0(Math.min(netW2Available, statutoryEmployeeMax));
-
-  const limit415c = Math.round((70000 * scale) / 1000) * 1000;
-  const baseDeferralUsed = Math.min(wageCappedEmployeeMax, base402g);
-  const room415c = Math.max(0, Math.min(safeWages, limit415c) - baseDeferralUsed);
-  const rawEmployerMax = round0(safeWages * Math.min(0.25, Math.max(0, maxEmployerRate)));
-  const statutoryEmployerMax = round0(Math.min(rawEmployerMax, room415c));
+  const computed401k = computePerson401kLimits(
+    safeWages,
+    age,
+    ssWageBase,
+    taxYear,
+    inflationRate,
+    maxEmployerRate,
+    enabled
+  );
 
   return {
     statutoryEmployeeMax,
-    wageCappedEmployeeMax,
-    statutoryEmployerMax,
+    wageCappedEmployeeMax: computed401k.employeeDeferral,
+    statutoryEmployerMax: computed401k.employerProfitSharing,
   };
 }
 
@@ -269,7 +265,8 @@ export function analyzeActionableTaxReductionYears(
       primaryW2,
       c.primary_age,
       ssWageBase,
-      scale,
+      c.tax_year,
+      setup.assumptions.inflation_rate,
       maxStatutoryEmployerRate,
       setup.has_401k_or_ira
     );
@@ -277,7 +274,8 @@ export function analyzeActionableTaxReductionYears(
       spouseW2,
       c.spouse_age,
       ssWageBase,
-      scale,
+      c.tax_year,
+      setup.assumptions.inflation_rate,
       maxStatutoryEmployerRate,
       setup.has_401k_or_ira && isJoint
     );
@@ -351,6 +349,8 @@ export function analyzeActionableTaxReductionYears(
         currentUsedDollars: usedEr401k,
         remainingRoomDollars: Math.max(0, statutoryErMax - usedEr401k),
         cappedByActiveDbp: !isDbpTerminatedOrInactive,
+        cappedBy415c: Boolean(c.form_1040_out.employer_401k_capped_by_415c),
+        effectiveRate: c.form_1040_out.employer_401k_effective_rate,
       },
       dbpTopUp,
     });

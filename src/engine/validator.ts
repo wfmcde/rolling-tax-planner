@@ -186,12 +186,15 @@ export function runGuardrailValidation(
     });
   };
 
-  if (years.length !== 6) {
+  const expectedHorizonLength = Math.max(7, setup.forecast_length || 7);
+  if (years.length !== expectedHorizonLength) {
     pushIssue('horizon_length', null, {
       category: 'reconciliation',
       severity: 'error',
-      title: 'Six-year rolling window incomplete',
-      message: `Expected 6 continuous tax years (1 actuals + 5 forecast), found ${years.length}.`,
+      title: 'Seven-year rolling window incomplete',
+      message: `Expected ${expectedHorizonLength} continuous tax years (1 actuals + ${
+        expectedHorizonLength - 1
+      } forecast), found ${years.length}.`,
       field_reference: 'setup.forecast_length',
       target_tab: 'horizon',
     });

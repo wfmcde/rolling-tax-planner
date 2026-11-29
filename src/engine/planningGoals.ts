@@ -11,6 +11,7 @@ import type { ComputedPnlBalanceSheet } from './pnlBalanceSheet';
 import { formatCurrencyExact, formatFilingStatus } from '../utils/format';
 import { getSetupStates } from '../utils/setupHelpers';
 import { resolveIrmaaThresholdForYear } from './irmaa';
+import { resolveStatutory401kLimits } from './taxEngine';
 
 function formatFilingStatusShort(status: FilingStatus): string {
   switch (status) {
@@ -161,20 +162,15 @@ function computePersonEe401kForMagi(
   wages: number,
   age: number | null,
   ssWageBase: number,
-  scale: number,
+  taxYear: number,
+  inflationRate: number,
   enabled: boolean
 ): number {
   if (!enabled || wages <= 0) return 0;
-  const base402g = Math.round((23500 * scale) / 500) * 500;
-  const catchUp =
-    age !== null && age >= 60 && age <= 63
-      ? Math.round((11250 * scale) / 250) * 250
-      : age !== null && age >= 50
-      ? Math.round((7500 * scale) / 500) * 500
-      : 0;
+  const limits = resolveStatutory401kLimits(taxYear, age, inflationRate);
   const empFica = computePersonFicaForMagi(wages, ssWageBase);
   const netW2Available = Math.max(0, wages - empFica);
-  return Math.round(Math.min(netW2Available, base402g + catchUp));
+  return Math.round(Math.min(netW2Available, limits.employeeTotalLimit));
 }
 
 function computeSocialSecurityTaxableForMagi(
@@ -247,14 +243,16 @@ export function computeProjectedJointMagi(
     projBillW2,
     primaryAge,
     ssWageBase,
-    scale,
+    projectionYear,
+    inflationRate,
     has401k
   );
   const ee401kSpouse = computePersonEe401kForMagi(
     projDebraW2,
     spouseAge,
     ssWageBase,
-    scale,
+    projectionYear,
+    inflationRate,
     has401k && isMfj
   );
   const employee401kTotal = round2(ee401kPrimary + ee401kSpouse);
@@ -266,46 +264,25 @@ export function computeProjectedJointMagi(
   const sehiDeduction =
     hasScorp && sehiAddback > 0 ? round2(Math.min(sehiAddback, grossW2)) : 0;
 
-  const prePtePnlObi = hasScorp
-    ? round2(computed.ordinaryBusinessIncome.projected)
-    : round2(f1040In?.schedule_k1_ordinary_income ?? 0);
-
-  // Entity-level state PTE tax is deductible on Form 1120-S (reducing K-1 Box 1 ordinary income
-  // and Form 1040 AGI/MAGI). Mirror taxEngine.ts so Working P&L MAGI does not overstate MAGI
-  // by the excluded PTE tax deduction.
-  const horizonPteTotal =
-    hasScorp && yearProjectedComputed
-      ? Math.max(0, yearProjectedComputed.scorp_out.pte_tax_paid_total ?? 0)
-      : 0;
+  // `computed.ordinaryBusinessIncome.projected` and `computed.basisAvailableBeforeDraws` already
+  // apply the single shared Entity-Level State PTE tax deduction formula (`scorpShared.ts`),
+  // matching `taxEngine.ts` Form 1120-S Line 22 / Form 7203 identically.
   const horizonK1Obi =
     hasScorp && yearProjectedComputed
       ? yearProjectedComputed.scorp_out.ordinary_business_income_1120s
       : 0;
-  const horizonPrePteObi = horizonK1Obi + horizonPteTotal;
-  const pteEntityTaxDeduction =
-    hasScorp && horizonPteTotal > 0 && prePtePnlObi > 0
-      ? Math.abs(prePtePnlObi - horizonPrePteObi) <= 2
-        ? horizonPteTotal
-        : horizonPrePteObi > 0
-        ? Math.round(prePtePnlObi * (horizonPteTotal / horizonPrePteObi))
-        : horizonPteTotal
-      : 0;
-
+  const pteEntityTaxDeduction = hasScorp ? round2(computed.pteEntityTaxDeduction ?? 0) : 0;
   const k1OrdinaryIncome = hasScorp
-    ? round2(prePtePnlObi - pteEntityTaxDeduction)
-    : prePtePnlObi;
+    ? round2(computed.ordinaryBusinessIncome.projected)
+    : round2(f1040In?.schedule_k1_ordinary_income ?? 0);
 
   const taxableInterest = f1040In?.taxable_interest ?? 0;
   const ordinaryDividends = f1040In?.ordinary_dividends ?? 0;
   const taxExemptInterest = round2(f1040In?.tax_exempt_interest ?? 0);
   const personalInterestAndDividends = round2(taxableInterest + ordinaryDividends);
 
-  const postPteBasisBeforeDraws = Math.max(
-    0,
-    round2(computed.basisAvailableBeforeDraws - pteEntityTaxDeduction)
-  );
   const excessDistGain = hasScorp
-    ? round2(Math.max(0, computed.projectedDrawsTotal - postPteBasisBeforeDraws))
+    ? round2(computed.projectedExcessDistributionGain)
     : 0;
   const effectiveLtcg = f1040In
     ? f1040In.schedule_d_includes_excess_gain

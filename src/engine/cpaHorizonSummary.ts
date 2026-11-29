@@ -10,6 +10,10 @@ import {
 } from './planningGoals';
 import { computeReasonableCompRatio } from './validator';
 import { formatCompactCurrency, formatCurrency, formatPercent } from '../utils/format';
+import {
+  formatMarginalBracketSummary,
+  formatRothIraGuardrailSummary,
+} from '../utils/personTax';
 import { getSetupStates } from '../utils/setupHelpers';
 
 export type HorizonSummaryTone = 'neutral' | 'positive' | 'warning' | 'danger' | 'accent';
@@ -75,6 +79,7 @@ export interface PnlHorizonReconLine {
 export interface PnlHorizonReconciliation {
   projectionYear: number;
   isReconciled: boolean;
+  prePtePnlObi: number;
   pnlObi: number;
   horizonObi: number;
   pteEntityTaxDeduction: number;
@@ -393,7 +398,7 @@ export function buildCpaHorizonSummary(
       cells: rcCells,
       totalNumeric: weightedRcPct,
       totalDisplay: `${weightedRcPct.toFixed(1)}%`,
-      totalSubLabel: '6-Yr wtd',
+      totalSubLabel: `${computedYears.length}-Yr wtd`,
     });
   }
 
@@ -423,12 +428,23 @@ export function buildCpaHorizonSummary(
     const agi = c.form_1040_out.adjusted_gross_income;
     const taxExemptInt = c.form_1040_in.tax_exempt_interest || 0;
     const magi = getHorizonYearMagi(c);
+    const baseSub = taxExemptInt > 0 ? `MAGI ${formatCompactCurrency(magi)}` : 'MAGI = AGI';
+    const rothSummary = setup.has_401k_or_ira
+      ? formatRothIraGuardrailSummary(
+          c.tax_year,
+          setup.filing_status,
+          c.form_1040_out,
+          taxExemptInt,
+          setup.has_scorp
+        )
+      : null;
     return {
       taxYear: c.tax_year,
       numericValue: agi,
       display: formatCurrency(agi),
-      subLabel:
-        taxExemptInt > 0 ? `MAGI ${formatCompactCurrency(magi)}` : 'MAGI = AGI',
+      subLabel: rothSummary ? `${baseSub} · ${rothSummary.badgeText}` : baseSub,
+      badgeText: rothSummary?.badgeText,
+      tone: rothSummary?.badgeTone,
     };
   });
   const agiSum = agiCells.reduce((s, x) => s + x.numericValue, 0);
@@ -449,10 +465,16 @@ export function buildCpaHorizonSummary(
   // 12. Form 1040 Taxable Income
   const tiCells: HorizonSummaryCell[] = computedYears.map((c) => {
     const val = c.form_1040_out.taxable_income;
+    const bracketSummary = formatMarginalBracketSummary(
+      c.tax_year,
+      setup.filing_status,
+      c.form_1040_out
+    );
     return {
       taxYear: c.tax_year,
       numericValue: val,
       display: formatCurrency(val),
+      subLabel: bracketSummary.badgeText,
     };
   });
   const tiSum = tiCells.reduce((s, x) => s + x.numericValue, 0);
@@ -560,7 +582,7 @@ export function buildCpaHorizonSummary(
       cells: irmaaCells,
       totalNumeric: irmaaSum,
       totalDisplay: formatCurrency(irmaaSum),
-      totalSubLabel: irmaaSum > 0 ? '6-Yr surch.' : 'No surch.',
+      totalSubLabel: irmaaSum > 0 ? `${computedYears.length}-Yr surch.` : 'No surch.',
     });
   }
 
@@ -753,16 +775,16 @@ export function computePnlVsHorizonReconciliation(
   const { primaryStateName, secondaryStateCode, secondaryStateName, hasPrimaryState } =
     getSetupStates(setup);
   const pnlW2 = r0(pnlComputed.totalCompensation.projected);
+  const prePtePnlObi = r0(pnlComputed.prePteOrdinaryBusinessIncome.projected);
   const pnlObi = r0(pnlComputed.ordinaryBusinessIncome.projected);
   const horizonW2 = r0(getYearW2(horizonYear, setup));
   const horizonObi = r0(horizonYear.scorp_out.ordinary_business_income_1120s);
 
-  const pteEntityTaxDeduction = r0(Math.max(0, horizonYear.scorp_out.pte_tax_paid_total));
-  const pnlObiAfterPte = pnlObi - pteEntityTaxDeduction;
-  const pnlEndingBasisAfterPte =
-    pteEntityTaxDeduction > 0
-      ? Math.max(0, r0(pnlComputed.projectedEndingStockBasis) - pteEntityTaxDeduction)
-      : r0(pnlComputed.projectedEndingStockBasis);
+  const pteEntityTaxDeduction = r0(
+    Math.max(0, pnlComputed.pteEntityTaxDeduction || horizonYear.scorp_out.pte_tax_paid_total)
+  );
+  const pnlObiAfterPte = pnlObi;
+  const pnlEndingBasisAfterPte = r0(pnlComputed.projectedEndingStockBasis);
 
   const checks: PnlHorizonReconLine[] = [
     {
@@ -869,6 +891,7 @@ export function computePnlVsHorizonReconciliation(
   return {
     projectionYear: projYear,
     isReconciled: exactBottomLineTieOut && mismatchedLines.length === 0,
+    prePtePnlObi,
     pnlObi,
     horizonObi,
     pteEntityTaxDeduction,

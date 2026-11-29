@@ -61,6 +61,7 @@ import {
   formatFilingStatus,
   formatPercent,
 } from '../utils/format';
+import { usePrintExport } from '../context/PrintExportContext';
 import {
   MONTH_SHORT_NAMES,
   getPersonBirthMonth,
@@ -146,14 +147,14 @@ const IrmaaHoverTooltip: React.FC<{
 
   const showFromElement = (el: HTMLElement) => {
     const rect = el.getBoundingClientRect();
-    const tooltipWidth = compact ? 180 : 288;
+    const tooltipWidth = compact ? 180 : 320;
     const margin = 12;
     const centerX = rect.left + rect.width / 2;
     const clampedLeft = Math.max(
       margin,
       Math.min(window.innerWidth - tooltipWidth - margin, centerX - tooltipWidth / 2)
     );
-    const showBelow = rect.top < (compact ? 64 : 115);
+    const showBelow = rect.top < (compact ? 64 : 185);
     setCoords({
       left: clampedLeft,
       top: showBelow ? rect.bottom + 6 : rect.top - 6,
@@ -181,7 +182,7 @@ const IrmaaHoverTooltip: React.FC<{
           className={`fixed z-50 rounded-md bg-slate-900 text-slate-50 border border-slate-700/80 shadow-lg text-[11px] font-normal pointer-events-none ${
             compact
               ? 'w-max max-w-xs px-2.5 py-1 font-mono tabular-nums whitespace-nowrap'
-              : 'w-72 px-3 py-2 leading-relaxed text-left whitespace-normal'
+              : 'w-80 px-3 py-2.5 leading-relaxed text-left whitespace-pre-line'
           }`}
         >
           {text}
@@ -221,6 +222,7 @@ export const HorizonView: React.FC<HorizonViewProps> = ({
   cadenceRevenueDrift,
   onSyncFromCadence,
 }) => {
+  const { isPrintingScreen } = usePrintExport();
   const [pickerOpen, setPickerOpen] = useState(false);
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
   const [editingCell, setEditingCell] = useState<{
@@ -240,6 +242,8 @@ export const HorizonView: React.FC<HorizonViewProps> = ({
   } | null>(null);
   const [acknowledgedAccordionOpen, setAcknowledgedAccordionOpen] = useState(false);
   const [allAckCardExpanded, setAllAckCardExpanded] = useState(false);
+  const effectiveAllAckExpanded = isPrintingScreen || allAckCardExpanded;
+  const effectiveAckAccordionOpen = isPrintingScreen || acknowledgedAccordionOpen;
 
   // Marginal Tax Savings per $1 Deduction popover state (Group 5 forecast columns only)
   const [marginalPopover, setMarginalPopover] = useState<{
@@ -1005,7 +1009,7 @@ export const HorizonView: React.FC<HorizonViewProps> = ({
       {/* Page Title & Context Metadata */}
       <div className="flex flex-col gap-1">
         <h1 className="text-2xl font-semibold tracking-tight text-slate-900">
-          Six-Year Rolling Tax Horizon
+          Seven-Year Rolling Tax Horizon
         </h1>
         <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
           <span>{formatFilingStatus(setup.filing_status)}</span>
@@ -1017,7 +1021,7 @@ export const HorizonView: React.FC<HorizonViewProps> = ({
           <span>Setup Tax Year {setup.current_tax_year}</span>
           <span aria-hidden="true">·</span>
           <span>
-            Forecast Years {setup.forecast_years[1]}–{setup.forecast_years[5]}
+            Forecast Years {setup.forecast_years[1]}–{setup.forecast_years[setup.forecast_years.length - 1]}
           </span>
           <span aria-hidden="true">·</span>
           <span>
@@ -1040,7 +1044,7 @@ export const HorizonView: React.FC<HorizonViewProps> = ({
           ref={guardrailSectionRef}
           className="bg-white border border-slate-200 rounded-lg overflow-hidden"
         >
-          {activeAlertCount === 0 && !allAckCardExpanded ? (
+          {activeAlertCount === 0 && !effectiveAllAckExpanded ? (
             <div className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 bg-emerald-50/40">
               <div className="flex items-center gap-2 text-xs text-slate-700">
                 <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
@@ -1059,7 +1063,7 @@ export const HorizonView: React.FC<HorizonViewProps> = ({
                   setAllAckCardExpanded(true);
                   setAcknowledgedAccordionOpen(true);
                 }}
-                className="inline-flex items-center gap-1 text-xs font-medium text-teal-800 hover:text-teal-950 whitespace-nowrap"
+                className="no-print-screen inline-flex items-center gap-1 text-xs font-medium text-teal-800 hover:text-teal-950 whitespace-nowrap"
               >
                 <span>Expand log</span>
                 <ChevronDown className="w-3.5 h-3.5" />
@@ -1082,7 +1086,7 @@ export const HorizonView: React.FC<HorizonViewProps> = ({
                     <button
                       type="button"
                       onClick={() => setAllAckCardExpanded(false)}
-                      className="text-xs font-medium text-slate-600 hover:text-slate-900"
+                      className="no-print-screen text-xs font-medium text-slate-600 hover:text-slate-900"
                     >
                       Collapse bar
                     </button>
@@ -1120,7 +1124,7 @@ export const HorizonView: React.FC<HorizonViewProps> = ({
                               <p className="text-xs text-slate-600 mt-0.5">{issue.message}</p>
                             </div>
                           </div>
-                          <div className="flex items-center gap-2.5 shrink-0 self-start sm:self-center">
+                          <div className="no-print-screen flex items-center gap-2.5 shrink-0 self-start sm:self-center">
                             <button
                               type="button"
                               onClick={() =>
@@ -1246,14 +1250,14 @@ export const HorizonView: React.FC<HorizonViewProps> = ({
                   <button
                     type="button"
                     onClick={() => setAcknowledgedAccordionOpen((prev) => !prev)}
-                    aria-expanded={acknowledgedAccordionOpen}
+                    aria-expanded={effectiveAckAccordionOpen}
                     className="w-full flex items-center justify-between gap-2 py-1 text-xs font-semibold text-slate-700 hover:text-slate-900"
                   >
                     <span className="inline-flex items-center gap-1.5">
-                      {acknowledgedAccordionOpen ? (
-                        <ChevronDown className="w-3.5 h-3.5 text-slate-500" />
+                      {effectiveAckAccordionOpen ? (
+                        <ChevronDown className="no-print-screen w-3.5 h-3.5 text-slate-500" />
                       ) : (
-                        <ChevronRight className="w-3.5 h-3.5 text-slate-500" />
+                        <ChevronRight className="no-print-screen w-3.5 h-3.5 text-slate-500" />
                       )}
                       <span>Acknowledged / Resolved ({acknowledgedIssues.length})</span>
                     </span>
@@ -1262,7 +1266,7 @@ export const HorizonView: React.FC<HorizonViewProps> = ({
                     </span>
                   </button>
 
-                  {acknowledgedAccordionOpen && (
+                  {effectiveAckAccordionOpen && (
                     <div className="mt-2 divide-y divide-slate-100 border border-slate-200 rounded-md bg-slate-50/60">
                       {acknowledgedIssues.map(({ issue, ack }) => {
                         const isEditingNote = ackFormState?.ackKey === issue.ack_key;
@@ -1433,11 +1437,11 @@ export const HorizonView: React.FC<HorizonViewProps> = ({
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         <div className="bg-white border border-slate-200 rounded-lg p-4">
           <div className="flex items-center gap-1.5 text-xs font-medium text-slate-500">
-            <span>6-Year All-In Tax Projection</span>
+            <span>{computed.length}-Year All-In Tax Projection</span>
             <span className="relative inline-flex items-center group">
               <button
                 type="button"
-                aria-label="6-Year All-In Tax Projection breakdown details"
+                aria-label={`${computed.length}-Year All-In Tax Projection breakdown details`}
                 className="text-slate-400 hover:text-slate-600 focus:text-slate-700 focus:outline-none transition-colors"
               >
                 <Info className="w-3.5 h-3.5" />
@@ -1446,7 +1450,7 @@ export const HorizonView: React.FC<HorizonViewProps> = ({
                 role="tooltip"
                 className="pointer-events-none opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity duration-150 absolute left-0 top-full mt-1.5 z-30 w-72 rounded-md bg-slate-900 px-3 py-2 text-[11px] font-normal leading-relaxed text-slate-100 shadow-lg"
               >
-                Sums 6-year Federal Income Tax ({formatCurrency(cumulativeFederal)}), State Tax incl. PTE ({formatCurrency(cumulativeState)}), and Employer Payroll Tax ({formatCurrency(cumulativeEmployerPayroll)}) to equal {formatCurrency(cumulativeAllInTax)}. Employee FICA ({formatCurrency(cumulativePersonalFica)}) is tracked separately in household cash flow.
+                Sums {computed.length}-year Federal Income Tax ({formatCurrency(cumulativeFederal)}), State Tax incl. PTE ({formatCurrency(cumulativeState)}), and Employer Payroll Tax ({formatCurrency(cumulativeEmployerPayroll)}) to equal {formatCurrency(cumulativeAllInTax)}. Employee FICA ({formatCurrency(cumulativePersonalFica)}) is tracked separately in household cash flow.
               </span>
             </span>
           </div>
@@ -1463,7 +1467,7 @@ export const HorizonView: React.FC<HorizonViewProps> = ({
         </div>
 
         <div className="bg-white border border-slate-200 rounded-lg p-4">
-          <div className="text-xs font-medium text-slate-500">6-Year All-In Effective Rate</div>
+          <div className="text-xs font-medium text-slate-500">{computed.length}-Year All-In Effective Rate</div>
           <div className="mt-1.5 text-2xl font-semibold font-mono tabular-nums text-slate-900">
             {formatPercent(avgEffectiveRate, 1)}
           </div>
@@ -1571,7 +1575,7 @@ export const HorizonView: React.FC<HorizonViewProps> = ({
               <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
               <div className="leading-snug">
                 <strong className="font-semibold">
-                  {cadenceRevenueDrift.taxYear} Transaction Cadence Forecast differs from Six-Year Horizon:
+                  {cadenceRevenueDrift.taxYear} Transaction Cadence Forecast differs from Seven-Year Horizon:
                 </strong>{' '}
                 Cadence projects{' '}
                 <span className="font-mono font-semibold tabular-nums">
@@ -1610,19 +1614,19 @@ export const HorizonView: React.FC<HorizonViewProps> = ({
         );
       })()}
 
-      {/* 3. Six-Year Financial Schedule (interactive 2025–2030 grid) */}
+      {/* 3. Seven-Year Financial Schedule (interactive 2025–2031 grid) */}
       <div className="bg-white border border-slate-200 rounded-lg">
         <div className="px-5 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <h2 className="text-base font-semibold text-slate-900">
-              Six-Year Financial Schedule
+              Seven-Year Financial Schedule
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Top-down cash-and-tax waterfall · {setup.forecast_years[0]} locked actuals · Click any underlined {setup.forecast_years[1]}–{setup.forecast_years[5]} input cell to edit inline.
+              Top-down cash-and-tax waterfall · {setup.forecast_years[0]} locked actuals · Click any underlined {setup.forecast_years[1]}–{setup.forecast_years[setup.forecast_years.length - 1]} input cell to edit inline.
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0 self-start sm:self-center">
+          <div className="no-print-screen flex flex-wrap items-center gap-2 shrink-0 self-start sm:self-center">
             {onExportShadowReturn && (
               <button
                 type="button"
@@ -1708,34 +1712,37 @@ export const HorizonView: React.FC<HorizonViewProps> = ({
           </div>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse min-w-[820px]">
+            <table className="w-full text-left border-collapse min-w-[780px]">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50/80">
-                  <th className="py-3 px-4 text-xs font-semibold text-slate-600 w-[272px] min-w-[272px]">
+                  <th className="py-3 px-3 text-xs font-semibold text-slate-600 w-[196px] min-w-[176px] max-w-[216px]">
                     Line Item
                   </th>
                   {computed.map((c) => {
                     const isSel = c.tax_year === selectedYear;
+                    const modeShort = c.record_mode === 'actuals' ? 'Act' : 'Edit';
+                    const modeFull = c.record_mode === 'actuals' ? 'Locked Actuals' : 'Editable Forecast';
                     return (
                       <th
                         key={c.tax_year}
-                        className="py-2.5 px-3 last:pr-4 text-right min-w-[108px]"
+                        className="py-2.5 px-1.5 last:pr-2.5 text-right min-w-[86px]"
                       >
                         <button
                           type="button"
                           onClick={() => onSelectYear(c.tax_year, 'form1040')}
+                          title={`${c.tax_year} ${modeFull}${c.primary_age !== null ? ` · Age ${c.primary_age}` : ''} — click to inspect Form 1040`}
                           className={`inline-flex flex-col items-end group transition-colors ${
                             isSel ? 'text-teal-800' : 'text-slate-900 hover:text-teal-800'
                           }`}
                         >
-                          <span className="inline-flex items-center gap-1 text-sm font-mono font-semibold tabular-nums">
+                          <span className="inline-flex items-center gap-1 text-sm font-mono font-semibold tabular-nums whitespace-nowrap">
                             {c.is_locked_actuals && (
                               <Lock className="w-3 h-3 text-teal-700" aria-label="Locked actuals" />
                             )}
                             {c.tax_year}
                           </span>
-                          <span className="text-[10px] font-normal text-slate-500 group-hover:text-teal-700">
-                            {c.record_mode === 'actuals' ? 'Locked' : 'Editable'}
+                          <span className="text-[10px] font-normal text-slate-500 group-hover:text-teal-700 whitespace-nowrap">
+                            {modeShort}
                             {c.primary_age !== null ? ` · Age ${c.primary_age}` : ''}
                           </span>
                         </button>
@@ -1750,7 +1757,7 @@ export const HorizonView: React.FC<HorizonViewProps> = ({
                     <tr className="bg-slate-100/80 border-y border-slate-200">
                       <td
                         colSpan={computed.length + 1}
-                        className="py-2 px-4 text-xs font-semibold text-slate-800"
+                        className="py-2 px-3 text-xs font-semibold text-slate-800"
                       >
                         {section.title}
                       </td>
@@ -1759,13 +1766,19 @@ export const HorizonView: React.FC<HorizonViewProps> = ({
                       const isGroupedChild = Boolean(
                         row.parentId && collapsibleParentChildMap.has(row.parentId)
                       );
-                      if (isGroupedChild && row.parentId && !expandedGroups[row.parentId]) {
+                      if (
+                        isGroupedChild &&
+                        row.parentId &&
+                        !isPrintingScreen &&
+                        !expandedGroups[row.parentId]
+                      ) {
                         return null;
                       }
 
                       const isCollapsibleParent = collapsibleParentChildMap.has(row.id);
                       const isEditableParent = isCollapsibleParent && Boolean(row.editField);
-                      const isGroupExpanded = isCollapsibleParent && Boolean(expandedGroups[row.id]);
+                      const isGroupExpanded =
+                        isCollapsibleParent && (isPrintingScreen || Boolean(expandedGroups[row.id]));
 
                       const rowLabel = getScheduleRowLabel(row, setup);
                       const cells = computed.map((c, idx) =>
@@ -1813,16 +1826,16 @@ export const HorizonView: React.FC<HorizonViewProps> = ({
                         >
                           <td
                             onClick={isEditableParent ? () => toggleGroup(row.id) : undefined}
-                            className={`${isCompactRow ? 'py-1.5' : 'py-2'} align-top ${
-                              isGroupedChild ? 'pl-8 pr-4' : 'px-4'
+                            className={`${isCompactRow ? 'py-1.5' : 'py-2'} align-top w-[196px] max-w-[216px] whitespace-normal break-words ${
+                              isGroupedChild ? 'pl-5 pr-2.5' : 'px-3'
                             } ${isEditableParent ? 'cursor-pointer select-none' : ''}`}
                           >
                             <div
                               className={
-                                isGroupedChild ? 'border-l-2 border-teal-600/30 pl-2.5' : undefined
+                                isGroupedChild ? 'border-l-2 border-teal-600/30 pl-2' : undefined
                               }
                             >
-                              <div className="flex items-center gap-1.5">
+                              <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
                                 {isCollapsibleParent ? (
                                   <button
                                     type="button"
@@ -1831,11 +1844,11 @@ export const HorizonView: React.FC<HorizonViewProps> = ({
                                       toggleGroup(row.id);
                                     }}
                                     aria-expanded={isGroupExpanded}
-                                    className="inline-flex items-center gap-1.5 text-left focus:outline-none focus-visible:ring-1 focus-visible:ring-teal-700 rounded-sm"
+                                    className="inline-flex items-start gap-1 text-left focus:outline-none focus-visible:ring-1 focus-visible:ring-teal-700 rounded-sm"
                                   >
                                     <span
                                       aria-hidden="true"
-                                      className={`inline-flex items-center justify-center w-3.5 text-xs leading-none transition-colors ${
+                                      className={`inline-flex items-center justify-center w-3.5 mt-[2px] text-xs leading-none shrink-0 transition-colors ${
                                         isGroupExpanded
                                           ? 'text-teal-700'
                                           : 'text-slate-500 group-hover:text-teal-700'
@@ -1900,8 +1913,8 @@ export const HorizonView: React.FC<HorizonViewProps> = ({
                                 )}
                                 {row.editField && (
                                   <Pencil
-                                    className="w-2.5 h-2.5 text-teal-600/70 shrink-0"
-                                    aria-label="Inline editable 2026–2030"
+                                    className="no-print-screen w-2.5 h-2.5 text-teal-600/70 shrink-0"
+                                    aria-label={`Inline editable ${setup.forecast_years[1]}–${setup.forecast_years[setup.forecast_years.length - 1]}`}
                                   />
                                 )}
                               </div>
@@ -1937,9 +1950,10 @@ export const HorizonView: React.FC<HorizonViewProps> = ({
                                 ((setup.assumptions.expense_ratio ?? 0.2) * 100).toFixed(1)
                               );
                               const futureStartYear = setup.current_tax_year + 1;
+                              const futureStartShort = `'${String(futureStartYear).slice(-2)}`;
                               return (
-                                <div className="mt-0.5 flex flex-nowrap items-center gap-1 text-[10px] text-slate-500 whitespace-nowrap">
-                                  <span>{futureStartYear}+:</span>
+                                <div className="mt-0.5 flex flex-wrap items-center gap-1 text-[10px] text-slate-500">
+                                  <span className="whitespace-nowrap">{futureStartShort}+:</span>
                                   <div
                                     className="inline-flex items-center rounded border border-slate-200 bg-slate-50 p-0.5 gap-0.5 shrink-0"
                                     role="group"
@@ -1965,7 +1979,7 @@ export const HorizonView: React.FC<HorizonViewProps> = ({
                                               },
                                             })
                                           }
-                                          className={`px-1.5 py-0.5 text-[9px] font-medium rounded-sm leading-none transition-colors ${
+                                          className={`px-1 py-0.5 text-[9px] font-medium rounded-sm leading-none transition-colors ${
                                             active
                                               ? 'bg-teal-700 text-white'
                                               : 'text-slate-500 hover:text-slate-800'
@@ -1997,7 +2011,7 @@ export const HorizonView: React.FC<HorizonViewProps> = ({
                                             },
                                           });
                                         }}
-                                        className="min-w-[4.25rem] w-[4.25rem] text-right text-[10px] font-mono tabular-nums text-slate-800 bg-slate-50 border border-slate-200 rounded px-1.5 py-0 leading-tight focus:outline-none focus:border-teal-700"
+                                        className="min-w-[3.25rem] w-[3.25rem] text-right text-[10px] font-mono tabular-nums text-slate-800 bg-slate-50 border border-slate-200 rounded px-1 py-0 leading-tight focus:outline-none focus:border-teal-700"
                                       />
                                       <span>%</span>
                                     </label>
@@ -2027,7 +2041,7 @@ export const HorizonView: React.FC<HorizonViewProps> = ({
                                 key={c.tax_year}
                                 className={`${
                                   isCompactRow ? 'py-1.5' : 'py-2'
-                                } px-3 last:pr-4 text-right align-top ${
+                                } px-1.5 last:pr-2.5 text-right align-top ${
                                   !isPrimaryHighlight && c.record_mode === 'actuals'
                                     ? 'bg-slate-50/50'
                                     : ''
@@ -2064,63 +2078,84 @@ export const HorizonView: React.FC<HorizonViewProps> = ({
                                         }
                                       }}
                                       aria-label={`${rowLabel} ${c.tax_year}`}
-                                      className="w-24 text-right font-mono text-xs tabular-nums bg-white text-slate-900 border border-teal-700 rounded px-1.5 py-0.5 focus:outline-none focus:ring-1 focus:ring-teal-700"
+                                      className="w-[78px] text-right font-mono text-xs tabular-nums bg-white text-slate-900 border border-teal-700 rounded px-1 py-0.5 focus:outline-none focus:ring-1 focus:ring-teal-700"
                                     />
                                   ) : editable && row.editField ? (
-                                    <button
-                                      type="button"
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        setEditingCell({
-                                          rowId: row.id,
-                                          taxYear: c.tax_year,
-                                          draft: String(cell.rawEditValue ?? 0),
-                                          initialValue: cell.rawEditValue ?? 0,
-                                        });
-                                      }}
-                                      title={
-                                        row.editField === 'irmaa_threshold'
-                                          ? `Click to override ${c.tax_year} coverage threshold (leave blank to reset to formula)`
-                                          : isSsRow ||
-                                            row.editField === 'sehi_medicare_premiums' ||
-                                            (row.editField === 'operating_expenses' &&
-                                              c.tax_year > setup.current_tax_year &&
-                                              (setup.assumptions.opex_scaling_mode ??
-                                                'revenue_proportional') === 'revenue_proportional')
-                                          ? 'Click to enter dollar override (leave blank to reset to Setup formula)'
-                                          : `Click to edit ${rowLabel} for ${c.tax_year}`
-                                      }
-                                      className={`font-mono text-xs tabular-nums whitespace-nowrap text-slate-900 border-b border-dashed border-teal-600/60 hover:border-teal-800 hover:bg-teal-50/70 rounded-sm px-1 transition-colors ${
-                                        row.bold ? 'font-semibold' : ''
-                                      }`}
-                                    >
-                                      {cell.display}
-                                    </button>
+                                    (() => {
+                                      const editBtn = (
+                                        <button
+                                          type="button"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            setEditingCell({
+                                              rowId: row.id,
+                                              taxYear: c.tax_year,
+                                              draft: String(cell.rawEditValue ?? 0),
+                                              initialValue: cell.rawEditValue ?? 0,
+                                            });
+                                          }}
+                                          title={
+                                            cell.detailTooltip
+                                              ? `${cell.detailTooltip} · Click to enter manual override`
+                                              : row.editField === 'irmaa_threshold'
+                                              ? `Click to override ${c.tax_year} coverage threshold (leave blank to reset to formula)`
+                                              : isSsRow ||
+                                                row.editField === 'sehi_medicare_premiums' ||
+                                                (row.editField === 'operating_expenses' &&
+                                                  c.tax_year > setup.current_tax_year &&
+                                                  (setup.assumptions.opex_scaling_mode ??
+                                                    'revenue_proportional') === 'revenue_proportional')
+                                              ? 'Click to enter dollar override (leave blank to reset to Setup formula)'
+                                              : `Click to edit ${rowLabel} for ${c.tax_year}`
+                                          }
+                                          className={`font-mono text-xs tabular-nums whitespace-nowrap text-slate-900 border-b border-dashed border-teal-600/60 hover:border-teal-800 hover:bg-teal-50/70 rounded-sm px-1 transition-colors ${
+                                            row.bold ? 'font-semibold' : ''
+                                          }`}
+                                        >
+                                          {cell.display}
+                                        </button>
+                                      );
+                                      return cell.detailTooltip ? (
+                                        <IrmaaHoverTooltip
+                                          text={`${cell.detailTooltip} · Click value to override.`}
+                                        >
+                                          {editBtn}
+                                        </IrmaaHoverTooltip>
+                                      ) : (
+                                        editBtn
+                                      );
+                                    })()
                                   ) : cell.filedRefTooltip || cell.detailTooltip ? (
-                                    <IrmaaHoverTooltip
-                                      text={
+                                    (() => {
+                                      const combinedTooltip = [
                                         cell.filedRefTooltip
                                           ? `${c.tax_year} Return · ${cell.filedRefTooltip}`
-                                          : cell.detailTooltip!
-                                      }
-                                      compact
-                                    >
-                                      <span
-                                        tabIndex={0}
-                                        aria-label={`${rowLabel} ${c.tax_year}: ${cell.display} (${
-                                          cell.filedRefTooltip ?? cell.detailTooltip
-                                        })`}
-                                        className={`font-mono text-xs tabular-nums whitespace-nowrap border-b border-dotted border-slate-300 hover:border-teal-600 cursor-help focus:outline-none focus:ring-1 focus:ring-teal-600 rounded-sm ${
-                                          isPrimaryHighlight
-                                            ? 'font-semibold text-white'
-                                            : row.bold
-                                            ? 'font-semibold text-slate-900'
-                                            : 'text-slate-700'
-                                        }`}
-                                      >
-                                        {cell.display}
-                                      </span>
-                                    </IrmaaHoverTooltip>
+                                          : null,
+                                        cell.detailTooltip ?? null,
+                                      ]
+                                        .filter(Boolean)
+                                        .join(' · ');
+                                      return (
+                                        <IrmaaHoverTooltip
+                                          text={combinedTooltip}
+                                          compact={!cell.detailTooltip}
+                                        >
+                                          <span
+                                            tabIndex={0}
+                                            aria-label={`${rowLabel} ${c.tax_year}: ${cell.display} (${combinedTooltip})`}
+                                            className={`font-mono text-xs tabular-nums whitespace-nowrap border-b border-dotted border-slate-300 hover:border-teal-600 cursor-help focus:outline-none focus:ring-1 focus:ring-teal-600 rounded-sm ${
+                                              isPrimaryHighlight
+                                                ? 'font-semibold text-white'
+                                                : row.bold
+                                                ? 'font-semibold text-slate-900'
+                                                : 'text-slate-700'
+                                            }`}
+                                          >
+                                            {cell.display}
+                                          </span>
+                                        </IrmaaHoverTooltip>
+                                      );
+                                    })()
                                   ) : (
                                     <div
                                       className={`font-mono text-xs tabular-nums whitespace-nowrap ${
@@ -2153,9 +2188,7 @@ export const HorizonView: React.FC<HorizonViewProps> = ({
                                       className="inline-flex items-center gap-0.5 text-[9px] font-medium text-teal-800 hover:text-teal-950 hover:underline leading-none whitespace-nowrap"
                                     >
                                       <RotateCcw className="w-2.5 h-2.5" />
-                                      {row.editField === 'irmaa_threshold'
-                                        ? 'Reset to formula'
-                                        : 'Reset'}
+                                      Reset
                                     </button>
                                   </div>
                                 )}
@@ -2201,34 +2234,79 @@ export const HorizonView: React.FC<HorizonViewProps> = ({
                                   </div>
                                 )}
 
-                                {/* Status / Alert Badge */}
-                                {cell.badge && (
-                                  <div className={`${isCompactRow ? 'mt-0.5' : 'mt-1'} flex justify-end`}>
-                                    {row.id === 'total_joint_agi' ? (
-                                      <IrmaaHoverTooltip text={IRMAA_LOOKBACK_TOOLTIP}>
-                                        <span
-                                          tabIndex={0}
-                                          className={`inline-flex items-center gap-1 text-[10px] leading-tight px-1.5 py-[1px] rounded border whitespace-nowrap cursor-help focus:outline-none focus:ring-1 focus:ring-teal-600 ${
-                                            cell.badge.tone === 'warning' || cell.badge.tone === 'danger'
-                                              ? 'font-semibold'
-                                              : 'font-medium'
-                                          } ${BADGE_TONE_CLASS[cell.badge.tone]}`}
+                                {/* Status / Alert Badge(s) — compact vertical stack preserves 7-column desktop fit */}
+                                {(cell.badge || cell.secondaryBadge) && (
+                                  <div
+                                    className={`${
+                                      isCompactRow ? 'mt-0.5' : 'mt-1'
+                                    } flex flex-col items-end gap-0.5`}
+                                  >
+                                    {cell.badge &&
+                                      (row.id === 'total_joint_agi' ||
+                                      (row.id === 'taxable_income' && cell.detailTooltip) ? (
+                                        <IrmaaHoverTooltip
+                                          text={
+                                            row.id === 'total_joint_agi'
+                                              ? IRMAA_LOOKBACK_TOOLTIP
+                                              : cell.detailTooltip!
+                                          }
                                         >
-                                          <span>{cell.badge.text}</span>
-                                          <Info className="w-2.5 h-2.5 opacity-70 shrink-0" aria-hidden="true" />
+                                          <span
+                                            tabIndex={0}
+                                            className={`inline-flex items-center gap-0.5 text-[9.5px] leading-tight px-1 py-[1px] rounded border whitespace-nowrap cursor-help focus:outline-none focus:ring-1 focus:ring-teal-600 ${
+                                              cell.badge.tone === 'warning' ||
+                                              cell.badge.tone === 'danger'
+                                                ? 'font-semibold'
+                                                : 'font-medium'
+                                            } ${BADGE_TONE_CLASS[cell.badge.tone]}`}
+                                          >
+                                            <span>{cell.badge.text}</span>
+                                            <Info
+                                              className="w-2.5 h-2.5 opacity-70 shrink-0"
+                                              aria-hidden="true"
+                                            />
+                                          </span>
+                                        </IrmaaHoverTooltip>
+                                      ) : (
+                                        <span
+                                          className={`inline-block text-[9.5px] font-medium leading-tight px-1 ${
+                                            isCompactRow ? 'py-0' : 'py-0.5'
+                                          } rounded border whitespace-nowrap ${
+                                            BADGE_TONE_CLASS[cell.badge.tone]
+                                          }`}
+                                        >
+                                          {cell.badge.text}
                                         </span>
-                                      </IrmaaHoverTooltip>
-                                    ) : (
-                                      <span
-                                        className={`inline-block text-[10px] font-medium leading-tight px-1.5 ${
-                                          isCompactRow ? 'py-0' : 'py-0.5'
-                                        } rounded border whitespace-nowrap ${
-                                          BADGE_TONE_CLASS[cell.badge.tone]
-                                        }`}
-                                      >
-                                        {cell.badge.text}
-                                      </span>
-                                    )}
+                                      ))}
+
+                                    {cell.secondaryBadge &&
+                                      (cell.secondaryBadge.tooltip ? (
+                                        <IrmaaHoverTooltip text={cell.secondaryBadge.tooltip}>
+                                          <span
+                                            tabIndex={0}
+                                            className={`inline-flex items-center gap-0.5 text-[9.5px] leading-tight px-1 py-[1px] rounded border whitespace-nowrap cursor-help focus:outline-none focus:ring-1 focus:ring-teal-600 ${
+                                              cell.secondaryBadge.tone === 'warning' ||
+                                              cell.secondaryBadge.tone === 'danger'
+                                                ? 'font-semibold'
+                                                : 'font-medium'
+                                            } ${BADGE_TONE_CLASS[cell.secondaryBadge.tone]}`}
+                                          >
+                                            <span>{cell.secondaryBadge.text}</span>
+                                            <Info
+                                              className="w-2.5 h-2.5 opacity-70 shrink-0"
+                                              aria-hidden="true"
+                                            />
+                                          </span>
+                                        </IrmaaHoverTooltip>
+                                      ) : (
+                                        <span
+                                          className={`inline-block text-[9.5px] font-medium leading-tight px-1 py-[1px] rounded border whitespace-nowrap ${
+                                            BADGE_TONE_CLASS[cell.secondaryBadge.tone]
+                                          }`}
+                                        >
+                                          {cell.secondaryBadge.text}
+                                        </span>
+                                      ))}
                                   </div>
                                 )}
 
@@ -2242,7 +2320,7 @@ export const HorizonView: React.FC<HorizonViewProps> = ({
                                     <div
                                       className={`${
                                         isCompactRow
-                                          ? 'text-[9.5px] leading-tight whitespace-nowrap'
+                                          ? 'text-[9.5px] leading-tight whitespace-normal'
                                           : 'text-[10px] leading-snug whitespace-normal'
                                       } ${
                                         cell.subTone === 'warning' || cell.subTone === 'danger'
@@ -2250,7 +2328,16 @@ export const HorizonView: React.FC<HorizonViewProps> = ({
                                           : ''
                                       } mt-0.5 ${toneClass}`}
                                     >
-                                      {cell.subLabel}
+                                      {(isSsRow || row.id === 'employer_401k_ps') &&
+                                      cell.detailTooltip ? (
+                                        <IrmaaHoverTooltip text={cell.detailTooltip}>
+                                          <span className="cursor-help border-b border-dotted border-current/40">
+                                            {cell.subLabel}
+                                          </span>
+                                        </IrmaaHoverTooltip>
+                                      ) : (
+                                        cell.subLabel
+                                      )}
                                     </div>
                                   )}
 
@@ -2261,7 +2348,7 @@ export const HorizonView: React.FC<HorizonViewProps> = ({
                                       isCompactRow
                                         ? 'text-[9.5px] leading-tight mt-[1px]'
                                         : 'text-[10px] leading-tight mt-0.5'
-                                    } font-mono tabular-nums whitespace-nowrap ${
+                                    } font-mono tabular-nums whitespace-normal ${
                                       isPrimaryHighlight ? 'text-slate-300' : 'text-slate-400'
                                     }`}
                                   >
@@ -2269,7 +2356,7 @@ export const HorizonView: React.FC<HorizonViewProps> = ({
                                   </div>
                                 )}
 
-                                {/* Dynamic Marginal Tax Savings per $1 Deduction Badge (2026-2030 Forecast Columns Only) */}
+                                {/* Dynamic Marginal Tax Savings per $1 Deduction Badge (2026-2031 Forecast Columns Only) */}
                                 {row.id === 'effective_marginal_rate' &&
                                   !c.is_locked_actuals &&
                                   c.tax_year > setup.anchor_actuals_year &&
@@ -2298,7 +2385,7 @@ export const HorizonView: React.FC<HorizonViewProps> = ({
                                               : 'bg-teal-50/90 text-teal-800 border-teal-200 hover:bg-teal-100 hover:border-teal-300'
                                           }`}
                                         >
-                                          Save ~{roundedCents}¢ / $1
+                                          Save ~{roundedCents}¢/$1
                                         </button>
                                       </div>
                                     );
@@ -2317,19 +2404,19 @@ export const HorizonView: React.FC<HorizonViewProps> = ({
         )}
       </div>
 
-      {/* 4. Six-Year Tax Composition & Effective Rate Trajectory Stacked Bar Chart */}
+      {/* 4. Seven-Year Tax Composition & Effective Rate Trajectory Stacked Bar Chart */}
       <div className="bg-white border border-slate-200 rounded-lg p-5">
         <div className="flex flex-col sm:flex-row sm:items-baseline justify-between gap-2 mb-4">
           <div>
             <h2 className="text-base font-semibold text-slate-900">
-              Six-Year Tax Composition &amp; Effective Rate Trajectory
+              Seven-Year Tax Composition &amp; Effective Rate Trajectory
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
               Annual federal, state, and employer payroll / PTE tax layers stacked against all-in effective rate (% of AGI).
             </p>
           </div>
           <div className="text-xs text-slate-500 font-mono">
-            {setup.forecast_years[0]} Actuals → {setup.forecast_years[5]} Forecast
+            {setup.forecast_years[0]} Actuals → {setup.forecast_years[setup.forecast_years.length - 1]} Forecast
           </div>
         </div>
         <div className="h-[260px] w-full">
@@ -2397,7 +2484,7 @@ export const HorizonView: React.FC<HorizonViewProps> = ({
             Retired Actuals Archive ({archivedYears.length})
           </h2>
           <p className="text-xs text-slate-500 mt-0.5 mb-3">
-            Prior Year 1 filed returns archived when rolling the six-year horizon forward.
+            Prior Year 1 filed returns archived when rolling the seven-year horizon forward.
           </p>
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">

@@ -28,6 +28,8 @@ const STATUTORY_415B_DOLLAR_LIMITS: Record<number, number> = {
   2028: 295000,
   2029: 305000,
   2030: 310000,
+  2031: 320000,
+  2032: 330000,
 };
 
 export function getStatutory415bDollarLimit(taxYear: number, inflationRate = 0.025): number {
@@ -105,6 +107,7 @@ export function compute417eUnisexFactor(
 export const NEUTRAL_DBP_ACTUARIAL_CONFIG: DbpActuarialConfig = {
   historical_high_3_w2: 0,
   boy_assets_anchor: 0,
+  eoy_assets_anchor_override: null,
   plan_year_anchor: 1,
   trust_growth_rate: 0,
   valuation_interest_rate: 0.05,
@@ -122,6 +125,11 @@ export function resolveDbpActuarialConfig(setup: SetupConfig): DbpActuarialConfi
       typeof raw.boy_assets_anchor === 'number' && Number.isFinite(raw.boy_assets_anchor)
         ? Math.max(0, round0(raw.boy_assets_anchor))
         : 0,
+    eoy_assets_anchor_override:
+      typeof raw.eoy_assets_anchor_override === 'number' &&
+      Number.isFinite(raw.eoy_assets_anchor_override)
+        ? Math.max(0, round0(raw.eoy_assets_anchor_override))
+        : null,
     plan_year_anchor:
       typeof raw.plan_year_anchor === 'number' && Number.isFinite(raw.plan_year_anchor)
         ? Math.min(40, Math.max(1, round0(raw.plan_year_anchor)))
@@ -199,9 +207,13 @@ export function getSyncedYearW2Salary(
   comp?: ComputedTaxYear
 ): number {
   if (setup.has_scorp) {
+    const isMfj = setup.filing_status === 'married_filing_jointly';
     const baseW2 = Math.max(
       0,
-      round0((yr.scorp_1120s.bill_w2_wages ?? 0) + (yr.scorp_1120s.debra_w2_wages ?? 0))
+      round0(
+        (yr.scorp_1120s.bill_w2_wages ?? 0) +
+          (isMfj ? (yr.scorp_1120s.debra_w2_wages ?? 0) : 0)
+      )
     );
     return baseW2 + getSyncedYearSehi(setup, yr, comp);
   }
@@ -248,8 +260,18 @@ export interface DbpActuarialYearRow {
   dynamic404Max: number;
   plannedDbp: number;
   eoyAssets: number;
+  /** True when anchor-year EOY (next-year BOY) is anchored to an explicit actual trust statement balance */
+  isAnchorEoyOverridden: boolean;
   rolloverOutAmount: number;
+  /** Signed difference: statutoryCeiling - eoyAssets (negative when EOY assets exceed displayed Statutory Ceiling) */
   headroomToCeiling: number;
+  /** Clamped remaining cushion under displayed Statutory Ceiling: max(0, statutoryCeiling - eoyAssets) */
+  remainingCeilingRoom: number;
+  /** Exact dollar overage above displayed Statutory Ceiling: max(0, eoyAssets - statutoryCeiling) */
+  ceilingOverage: number;
+  /** Signed remaining cushion under IRC §404(o) / 100% ultimate §415(b) deductible target: deductibleTarget404o - eoyAssets */
+  headroomTo404Target: number;
+  /** EOY Assets as % of displayed Statutory Ceiling */
   fundingRatioPct: number;
   statusCode: ActuarialRowStatusCode;
   statusLabel: string;
@@ -374,20 +396,35 @@ export function computeDbpActuarialWaterfall(
       ? Math.min(uncapped404oTarget, fullStatutoryCeiling)
       : 0;
 
+    const plannedDbp = setup.has_dbp ? Math.max(0, round0(dbpIn.dbp_actual_contribution)) : 0;
+
     const boyAssets = isTerminated ? 0 : runningAssets;
-    const trustGrowthDollars = isTerminated ? 0 : round0(boyAssets * config.trust_growth_rate);
-    const preContribAssets = isTerminated ? 0 : Math.max(0, boyAssets + trustGrowthDollars);
+    const isAnchorEoyOverridden =
+      idx === 0 &&
+      setup.has_dbp &&
+      !isTerminated &&
+      typeof config.eoy_assets_anchor_override === 'number' &&
+      Number.isFinite(config.eoy_assets_anchor_override);
+
+    let trustGrowthDollars: number;
+    let preContribAssets: number;
+    let eoyAssets: number;
+
+    if (isAnchorEoyOverridden) {
+      eoyAssets = Math.max(0, round0(config.eoy_assets_anchor_override!));
+      trustGrowthDollars = eoyAssets - plannedDbp - boyAssets;
+      preContribAssets = Math.max(0, boyAssets + trustGrowthDollars);
+    } else {
+      trustGrowthDollars = isTerminated ? 0 : round0(boyAssets * config.trust_growth_rate);
+      preContribAssets = isTerminated ? 0 : Math.max(0, boyAssets + trustGrowthDollars);
+      eoyAssets = !setup.has_dbp || isTerminated ? 0 : Math.max(0, preContribAssets + plannedDbp);
+    }
 
     // Dynamic 404(o) Max Limit = remaining deductible room including 50% IRC §404(o) cushion
     const dynamic404Max =
       !setup.has_dbp || isTerminated || isFrozen
         ? 0
         : Math.max(0, deductibleTarget404o - preContribAssets);
-
-    const plannedDbp = setup.has_dbp ? Math.max(0, round0(dbpIn.dbp_actual_contribution)) : 0;
-
-    const eoyAssets =
-      !setup.has_dbp || isTerminated ? 0 : Math.max(0, preContribAssets + plannedDbp);
 
     const isExitYear =
       setup.has_dbp &&
@@ -398,13 +435,16 @@ export function computeDbpActuarialWaterfall(
 
     const rolloverOutAmount = isExitYear ? eoyAssets : 0;
 
-    // Exit or frozen years are bounded by current phased-in §415(b) ceiling (termination lump sum);
-    // continuing active years may fund via the 50% §404(o) cushion up to the 100% ultimate §415(b) ceiling.
-    const reversionCeiling = isExitYear || isFrozen ? statutoryCeiling : fullStatutoryCeiling;
-    const headroomToCeiling = isTerminated ? 0 : reversionCeiling - eoyAssets;
+    // Tie Room, Overage, Funding %, and Status directly to the displayed current-year
+    // phased-in §415(b) Statutory Ceiling so adjacent table metrics are always 100% consistent.
+    // Track §404(o) / 100% ultimate cap headroom separately as `headroomTo404Target`.
+    const headroomToCeiling = isTerminated ? 0 : statutoryCeiling - eoyAssets;
+    const remainingCeilingRoom = isTerminated ? 0 : Math.max(0, headroomToCeiling);
+    const ceilingOverage = isTerminated ? 0 : Math.max(0, eoyAssets - statutoryCeiling);
+    const headroomTo404Target = isTerminated ? 0 : deductibleTarget404o - eoyAssets;
     const fundingRatioPct =
-      reversionCeiling > 0 && !isTerminated
-        ? Number(((eoyAssets / reversionCeiling) * 100).toFixed(1))
+      statutoryCeiling > 0 && !isTerminated
+        ? Number(((eoyAssets / statutoryCeiling) * 100).toFixed(1))
         : 0;
 
     // Status classification (paired with explicit human-readable text label)
@@ -421,23 +461,29 @@ export function computeDbpActuarialWaterfall(
       statusLabel = 'Terminated';
       statusNote = plannedDbp > 0 ? 'Warning: contribution scheduled after termination' : 'Rolled out to IRA';
     } else if (isFrozen) {
-      if (reversionCeiling > 0 && eoyAssets > reversionCeiling) {
+      if (statutoryCeiling > 0 && ceilingOverage > 1) {
         statusCode = 'over_ceiling';
-        statusLabel = 'Frozen · Over Ceiling';
-        statusNote = 'Trust growth pushed frozen assets above §415(b) ceiling';
+        statusLabel = 'Frozen · Ceiling Exceeded';
+        statusNote = `Trust growth pushed frozen EOY assets $${ceilingOverage.toLocaleString()} above §415(b) statutory ceiling ($0 room)`;
       } else {
         statusCode = 'frozen';
         statusLabel = 'Frozen';
-        statusNote = 'Accruals frozen · $0 new contributions';
+        statusNote = `Accruals frozen · $0 new contributions · $${remainingCeilingRoom.toLocaleString()} ceiling room`;
       }
     } else if (yr.is_locked_actuals) {
       statusCode = 'locked_actual';
       statusLabel = 'Locked Actual';
-      statusNote = 'Filed prior-year actual contribution';
-    } else if (reversionCeiling > 0 && eoyAssets > reversionCeiling + 1) {
+      statusNote =
+        statutoryCeiling > 0 && ceilingOverage > 1
+          ? `Filed prior-year actual · EOY assets exceed ${Math.round(phaseInPct * 100)}% phased-in ceiling by $${ceilingOverage.toLocaleString()} ($0 room)`
+          : `Filed prior-year actual · $${remainingCeilingRoom.toLocaleString()} ceiling room`;
+    } else if (statutoryCeiling > 0 && ceilingOverage > 1) {
       statusCode = 'over_ceiling';
-      statusLabel = 'Over Ceiling';
-      statusNote = `Exceeds §415(b) ceiling by $${(eoyAssets - reversionCeiling).toLocaleString()} (reversion risk)`;
+      statusLabel = 'Ceiling Exceeded';
+      statusNote =
+        headroomTo404Target >= 0 && fullStatutoryCeiling > statutoryCeiling
+          ? `EOY assets ($${eoyAssets.toLocaleString()}) exceed ${Math.round(phaseInPct * 100)}% phased-in §415(b) ceiling ($${statutoryCeiling.toLocaleString()}) by $${ceilingOverage.toLocaleString()} ($0 room). IRC §404(o) 100% cap is $${deductibleTarget404o.toLocaleString()} ($${headroomTo404Target.toLocaleString()} remaining if continued to Yr 10).`
+          : `EOY assets ($${eoyAssets.toLocaleString()}) exceed §415(b) statutory ceiling ($${statutoryCeiling.toLocaleString()}) by $${ceilingOverage.toLocaleString()} ($0 room — reversion risk).`;
     } else if (plannedDbp > dynamic404Max + 1) {
       statusCode = 'over_404';
       statusLabel = 'Over 404 Max';
@@ -445,15 +491,15 @@ export function computeDbpActuarialWaterfall(
     } else if (isExitYear) {
       statusCode = 'yr10_exit';
       statusLabel = planYear === 10 ? 'Yr 10 Exit' : 'Target Exit';
-      statusNote = `100% vested exit · Est. rollover $${eoyAssets.toLocaleString()}`;
+      statusNote = `100% vested exit · Est. rollover $${eoyAssets.toLocaleString()} · $${remainingCeilingRoom.toLocaleString()} ceiling room`;
     } else if (fundingRatioPct >= 92) {
       statusCode = 'near_ceiling';
       statusLabel = 'Near Ceiling';
-      statusNote = `${fundingRatioPct}% of §415(b) statutory ceiling`;
+      statusNote = `${fundingRatioPct}% of §415(b) statutory ceiling · $${remainingCeilingRoom.toLocaleString()} room`;
     } else {
       statusCode = 'nominal';
       statusLabel = 'Nominal';
-      statusNote = `$${Math.max(0, headroomToCeiling).toLocaleString()} ceiling headroom`;
+      statusNote = `$${remainingCeilingRoom.toLocaleString()} ceiling room (${fundingRatioPct}% of ceiling)`;
     }
 
     rows.push({
@@ -485,8 +531,12 @@ export function computeDbpActuarialWaterfall(
       dynamic404Max,
       plannedDbp,
       eoyAssets,
+      isAnchorEoyOverridden,
       rolloverOutAmount,
       headroomToCeiling,
+      remainingCeilingRoom,
+      ceilingOverage,
+      headroomTo404Target,
       fundingRatioPct,
       statusCode,
       statusLabel,

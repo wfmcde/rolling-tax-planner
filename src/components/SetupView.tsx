@@ -26,7 +26,13 @@ import type {
   StateApportionmentSplit,
   WorkspaceProfileMode,
 } from '../types/tax';
-import { parseBirthDate } from '../utils/personTax';
+import {
+  DEFAULT_SS_COLA_2027_RATE,
+  DEFAULT_SS_COLA_FORWARD_RATE,
+  getSsCola2027Rate,
+  getSsColaForwardRate,
+  parseBirthDate,
+} from '../utils/personTax';
 import {
   ALL_US_STATE_OPTIONS,
   NO_INCOME_TAX_STATE_CODES,
@@ -542,7 +548,7 @@ export const SetupView: React.FC<SetupViewProps> = ({
           <div className="pt-3 border-t border-slate-100 grid grid-cols-1 md:grid-cols-12 gap-4 items-end">
             <div className={setup.deduction_method === 'itemized' ? 'md:col-span-7' : 'md:col-span-12'}>
               <label className="block text-xs font-medium text-slate-700 mb-1">
-                Deduction Method (Applied to Forecast Years {setup.forecast_years[1]}–{setup.forecast_years[5]})
+                Deduction Method (Applied to Forecast Years {setup.forecast_years[1]}–{setup.forecast_years[setup.forecast_years.length - 1]})
               </label>
               <select
                 value={setup.deduction_method}
@@ -558,7 +564,7 @@ export const SetupView: React.FC<SetupViewProps> = ({
                 <option value="itemized">Custom Itemized Deduction</option>
               </select>
               <p className="text-[11px] text-slate-500 mt-1">
-                Governed here rather than as a separate row in the Six-Year Financial Schedule.
+                Governed here rather than as a separate row in the Seven-Year Financial Schedule.
               </p>
             </div>
 
@@ -836,7 +842,7 @@ export const SetupView: React.FC<SetupViewProps> = ({
                   </span>
                 </div>
                 <div className="text-[11px] text-slate-500 mt-0.5">
-                  Personal W-2, interest/dividends, capital gains, deductions, federal tax brackets, and Six-Year Horizon.
+                  Personal W-2, interest/dividends, capital gains, deductions, federal tax brackets, and Seven-Year Horizon.
                 </div>
               </div>
               <input
@@ -998,10 +1004,10 @@ export const SetupView: React.FC<SetupViewProps> = ({
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
           <div>
             <h2 className="text-sm font-semibold text-slate-900">
-              4. Forward Forecast Assumptions (Years 2–6)
+              4. Forward Forecast Assumptions (Years 2–{setup.forecast_years.length})
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Controls bracket inflation indexing and baseline projection growth rates when regenerating Years {setup.forecast_years[1]}–{setup.forecast_years[5]}.
+              Controls bracket inflation indexing and baseline projection growth rates when regenerating Years {setup.forecast_years[1]}–{setup.forecast_years[setup.forecast_years.length - 1]}.
             </p>
           </div>
           <button
@@ -1010,29 +1016,88 @@ export const SetupView: React.FC<SetupViewProps> = ({
             className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-900 bg-slate-100 border border-slate-300 rounded-md hover:bg-slate-200 transition-colors whitespace-nowrap shrink-0"
           >
             <RefreshCw className="w-3.5 h-3.5" />
-            Re-project Years 2–6 from Year 1
+            Re-project Years 2–{setup.forecast_years.length} from Year 1
           </button>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
           {setup.has_ss_medicare !== false && (
             <>
-              <NumericField
-                label="Social Security Annual COLA (%)"
-                fieldCode="ss_cola_rate"
-                value={Number(((setup.assumptions.ss_cola_rate ?? 0.026) * 100).toFixed(2))}
-                suffix="%"
-                step={0.1}
-                min={0}
-                max={12}
-                onChange={(v) =>
-                  onUpdateSetup({
-                    ...setup,
-                    assumptions: { ...setup.assumptions, ss_cola_rate: Math.max(0, v) / 100 },
-                  })
-                }
-                helperText={`Applied automatically starting in Current Tax Year + 1 (${setup.current_tax_year + 1}+); inline cell overrides in the schedule take precedence.`}
-              />
+              <div className="space-y-1">
+                <NumericField
+                  label="2027 Statutory SS COLA (%)"
+                  fieldCode="ss_cola_2027_rate"
+                  value={Number((getSsCola2027Rate(setup) * 100).toFixed(2))}
+                  suffix="%"
+                  step={0.1}
+                  min={0}
+                  max={12}
+                  onChange={(v) =>
+                    onUpdateSetup({
+                      ...setup,
+                      assumptions: {
+                        ...setup.assumptions,
+                        ss_cola_2027_rate: Math.max(0, v) / 100,
+                      },
+                    })
+                  }
+                  helperText="Confirmed 2027 SSA statutory COLA (default 3.6%). Compounds during voluntary FRA-to-70 suspension as well as active claiming."
+                />
+                {Math.abs(getSsCola2027Rate(setup) - DEFAULT_SS_COLA_2027_RATE) > 0.00001 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdateSetup({
+                        ...setup,
+                        assumptions: {
+                          ...setup.assumptions,
+                          ss_cola_2027_rate: DEFAULT_SS_COLA_2027_RATE,
+                        },
+                      })
+                    }
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-teal-800 hover:text-teal-950 hover:underline"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    Reset to statutory default (3.6%)
+                  </button>
+                )}
+              </div>
+              <div className="space-y-1">
+                <NumericField
+                  label={`Forward SS COLA (${Math.max(2028, setup.current_tax_year + 2)}–${setup.forecast_years[setup.forecast_years.length - 1]}, %)`}
+                  fieldCode="ss_cola_rate"
+                  value={Number((getSsColaForwardRate(setup) * 100).toFixed(2))}
+                  suffix="%"
+                  step={0.1}
+                  min={0}
+                  max={12}
+                  onChange={(v) =>
+                    onUpdateSetup({
+                      ...setup,
+                      assumptions: { ...setup.assumptions, ss_cola_rate: Math.max(0, v) / 100 },
+                    })
+                  }
+                  helperText="Long-term annual SSA COLA for 2028+ (default 2.6%). Applied continuously through suspension (2028–2029) and Age 70–71+ resumption."
+                />
+                {Math.abs(getSsColaForwardRate(setup) - DEFAULT_SS_COLA_FORWARD_RATE) > 0.00001 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdateSetup({
+                        ...setup,
+                        assumptions: {
+                          ...setup.assumptions,
+                          ss_cola_rate: DEFAULT_SS_COLA_FORWARD_RATE,
+                        },
+                      })
+                    }
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-teal-800 hover:text-teal-950 hover:underline"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    Reset to default (2.6%)
+                  </button>
+                )}
+              </div>
               <NumericField
                 label="Medicare Premium Annual Inflation (%)"
                 fieldCode="medicare_inflation_rate"
@@ -1202,7 +1267,7 @@ export const SetupView: React.FC<SetupViewProps> = ({
         const forecastOnlyYears = (
           setup.forecast_years.length > 0
             ? setup.forecast_years
-            : [2025, 2026, 2027, 2028, 2029, 2030]
+            : [2025, 2026, 2027, 2028, 2029, 2030, 2031]
         ).filter((y) => y !== setup.anchor_actuals_year);
         const activeStates = getActiveBusinessStates(setup);
         const availableToAdd = ALL_US_STATE_OPTIONS.filter(
@@ -1368,7 +1433,7 @@ export const SetupView: React.FC<SetupViewProps> = ({
                 </div>
                 <p className="text-xs text-slate-500 mt-1">
                   Add or remove any US state (including 0% states such as zero-income-tax domicile states). Active splits sum to{' '}
-                  <span className="font-mono font-medium text-slate-700">100%</span> and sync live with Six-Year Horizon, Multi-State Sourcing, and Transaction Cadence Forecaster.
+                  <span className="font-mono font-medium text-slate-700">100%</span> and sync live with Seven-Year Horizon, Multi-State Sourcing, and Transaction Cadence Forecaster.
                 </p>
               </div>
 
@@ -1715,8 +1780,8 @@ export const SetupView: React.FC<SetupViewProps> = ({
 
       {/* IRMAA Starting Threshold Schedule (Per-Year Overrides + Coverage / 2-Yr Lookback MAGI) */}
       {setup.has_ss_medicare !== false && (() => {
-        const horizonYears = setup.forecast_years.length > 0 ? setup.forecast_years : [2025, 2026, 2027, 2028, 2029, 2030];
-        const lastHorizonYear = horizonYears[horizonYears.length - 1] ?? 2030;
+        const horizonYears = setup.forecast_years.length > 0 ? setup.forecast_years : [2025, 2026, 2027, 2028, 2029, 2030, 2031];
+        const lastHorizonYear = horizonYears[horizonYears.length - 1] ?? 2031;
         const scheduleYears = [...horizonYears, lastHorizonYear + 1, lastHorizonYear + 2];
         const growthRate = getIrmaaGrowthRate(setup);
         const growthPct = Number((growthRate * 100).toFixed(2));
@@ -1935,7 +2000,7 @@ export const SetupView: React.FC<SetupViewProps> = ({
               <div>
                 <h3 className="font-semibold text-slate-900 mb-1">What This Screen Shows</h3>
                 <p>
-                  This screen sets the structural rules for your six-year tax plan: filing status, individual dates of birth for Primary Taxpayer and Spouse, per-person Social Security claiming and suspension choices, individual Medicare enrollments, business entity branches (such as an S-Corporation or Defined Benefit Plan), multi-state residency toggles, and forward growth assumptions.
+                  This screen sets the structural rules for your seven-year tax plan: filing status, individual dates of birth for Primary Taxpayer and Spouse, per-person Social Security claiming and suspension choices, individual Medicare enrollments, business entity branches (such as an S-Corporation or Defined Benefit Plan), multi-state residency toggles, and forward growth assumptions.
                 </p>
               </div>
 

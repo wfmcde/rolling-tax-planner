@@ -11,8 +11,8 @@
     "multi_state_active": true,
     "residency_change_active": true,
     "anchor_actuals_year": 2025,
-    "forecast_length": 6,
-    "forecast_years": [2025, 2026, 2027, 2028, 2029, 2030]
+    "forecast_length": 7,
+    "forecast_years": [2025, 2026, 2027, 2028, 2029, 2030, 2031]
   },
   "years": [
     {

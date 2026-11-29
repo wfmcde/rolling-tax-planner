@@ -16,9 +16,9 @@ export interface ScenarioPresetMeta {
 export const SCENARIO_PRESETS: ScenarioPresetMeta[] = [
   {
     id: 'elect-pte',
-    name: 'Elect State PTE Tax (Years 2–6)',
+    name: 'Elect State PTE Tax (Years 2–7)',
     description:
-      'Activates Pass-Through Entity (PTE) tax elections across eligible income-tax states in Years 2–6 so state taxes are deducted at the 1120-S entity level above the federal SALT cap.',
+      'Activates Pass-Through Entity (PTE) tax elections across eligible income-tax states in Years 2–7 so state taxes are deducted at the 1120-S entity level above the federal SALT cap.',
     build: (state) => {
       const setup = { ...state.setup, has_pte: true };
       const years = cloneYears(state.years).map((yr, idx) => {
@@ -41,9 +41,9 @@ export const SCENARIO_PRESETS: ScenarioPresetMeta[] = [
       });
       return {
         id: 'elect-pte',
-        name: 'Elect State PTE Tax (Years 2–6)',
+        name: 'Elect State PTE Tax (Years 2–7)',
         description:
-          'Activates state Pass-Through Entity (PTE) elections in Years 2–6 across all eligible active states for entity-level federal deductibility.',
+          'Activates state Pass-Through Entity (PTE) elections in Years 2–7 across all eligible active states for entity-level federal deductibility.',
         setup,
         years,
       };
@@ -53,7 +53,7 @@ export const SCENARIO_PRESETS: ScenarioPresetMeta[] = [
     id: 'optimize-w2-split',
     name: 'Optimize S-Corp W-2 vs. Distribution Split',
     description:
-      'Reduces officer W-2 compensation by up to 20% (capped at $30,000) in Years 2–6 while shifting equivalent cash flow to shareholder distributions to expand Section 199A QBI deduction and lower employer payroll taxes.',
+      'Reduces officer W-2 compensation by up to 20% (capped at $30,000) in Years 2–7 while shifting equivalent cash flow to shareholder distributions to expand Section 199A QBI deduction and lower employer payroll taxes.',
     build: (state) => {
       const setup = { ...state.setup };
       const years = cloneYears(state.years).map((yr, idx) => {
@@ -85,7 +85,7 @@ export const SCENARIO_PRESETS: ScenarioPresetMeta[] = [
         id: 'optimize-w2-split',
         name: 'Optimize S-Corp W-2 vs. Distribution Split',
         description:
-          'Shifts up to 20% (max $30k/yr) of officer W-2 salary into S-Corp distributions across Years 2–6 to expand QBI deduction and lower FICA payroll tax.',
+          'Shifts up to 20% (max $30k/yr) of officer W-2 salary into S-Corp distributions across Years 2–7 to expand QBI deduction and lower FICA payroll tax.',
         setup,
         years,
       };
@@ -98,7 +98,7 @@ export const SCENARIO_PRESETS: ScenarioPresetMeta[] = [
       'Defers Defined Benefit Plan (DBP) termination by two additional years beyond the current target termination year, extending deductible actuarial contributions across peak income years.',
     build: (state) => {
       const forecastYears = state.years.map((y) => y.tax_year);
-      const lastForecastYear = forecastYears[forecastYears.length - 1] ?? 2030;
+      const lastForecastYear = forecastYears[forecastYears.length - 1] ?? 2031;
       const baseTerm =
         state.setup.dbp_planned_termination_year ?? Math.max(forecastYears[1] ?? 2026, lastForecastYear - 3);
       const extendedTerm = Math.min(lastForecastYear, baseTerm + 2);

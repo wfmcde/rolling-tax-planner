@@ -3,14 +3,18 @@ import {
   Building2,
   CalendarClock,
   CalendarRange,
+  ChevronDown,
   Compass,
   Download,
+  FileDown,
   FileSpreadsheet,
   FolderKanban,
   GitCompareArrows,
   Landmark,
+  Layers,
   MapPin,
   Menu,
+  Printer,
   RotateCcw,
   SlidersHorizontal,
   Upload,
@@ -18,6 +22,7 @@ import {
 } from 'lucide-react';
 import type {
   CadenceForecasterState,
+  FormsCheckAcknowledgment,
   GuardrailAcknowledgment,
   MultiProfileStore,
   NewProfileOptions,
@@ -41,7 +46,7 @@ import {
 } from './engine/baseline';
 import { calculateSixYearPlan } from './engine/taxEngine';
 import { runGuardrailValidation } from './engine/validator';
-import { buildFilingFormsMap } from './engine/formsMap';
+import { buildFilingFormsMap, buildFormsVerificationChecklist } from './engine/formsMap';
 import {
   buildCpaProjectionCsv,
   calculatePnlBalanceSheet,
@@ -61,24 +66,32 @@ import {
   buildFreshBlankUserRecord,
   buildFreshTestPersonaRecord,
   buildProfileSnapshotFilename,
+  clearPreImportBackup,
   deleteProfileFromStore,
   duplicateProfileInStore,
   getActiveProfile,
   loadIsolatedSandboxProfile,
   loadMultiProfileStore,
+  loadPreImportBackup,
   loadWorkspaceProfileMode,
   parseAndValidateProfileSnapshot,
   renameProfileInStore,
   saveIsolatedSandboxProfile,
   saveMultiProfileStore,
+  savePreImportBackup,
   saveWorkspaceProfileMode,
   serializeAllProfilesBackup,
   serializeSingleProfileBackup,
   switchActiveProfileInStore,
   updateActiveProfileStateInStore,
   type ParsedProfileImport,
+  type PreImportBackupRecord,
   type SnapshotImportMode,
 } from './engine/profileStore';
+import {
+  AUDIT_FIXTURE_FILENAME,
+  buildDeterministicAuditFixtureJson,
+} from './data/auditFixture';
 import {
   addApportionmentState,
   applySetupApportionmentToYear,
@@ -90,6 +103,12 @@ import {
   setYearStateApportionmentOverride,
   updateYearStateApportionmentSplit,
 } from './utils/setupHelpers';
+import {
+  ALL_SCREENS_EXPORT_ORDER,
+  exportActiveScreenToVectorPdf,
+  exportAllScreensToVectorPdf,
+  type MultiScreenPdfSection,
+} from './utils/screenPdfExport';
 import { HorizonView } from './components/HorizonView';
 import { SetupView } from './components/SetupView';
 import { TransactionCadenceView } from './components/TransactionCadenceView';
@@ -105,10 +124,11 @@ import { ProfileSwitcher } from './components/ProfileSwitcher';
 import { ProfilesManagerModal } from './components/ProfilesManagerModal';
 import { ImportSnapshotModal } from './components/ImportSnapshotModal';
 import { exportShadowTaxReturnXlsx } from './utils/shadowReturnExport';
+import { PrintExportContext } from './context/PrintExportContext';
 
 const TAB_LABELS: Record<WorkspaceTab, string> = {
   setup: 'Setup & Profile',
-  horizon: 'Six-Year Horizon',
+  horizon: 'Seven-Year Horizon',
   dbp: 'DBP & Retirement',
   cadence_forecaster: 'Transaction Cadence Forecast',
   form1040: 'Form 1040 Return',
@@ -175,8 +195,14 @@ export function App() {
   const [showHorizonCpaModal, setShowHorizonCpaModal] = useState(false);
   const [profilesModalMode, setProfilesModalMode] = useState<'list' | 'create' | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [importNotice, setImportNotice] = useState<{ type: 'ok' | 'error'; text: string } | null>(
-    null
+  const [importNotice, setImportNotice] = useState<{
+    type: 'ok' | 'error';
+    text: string;
+    canUndoImport?: boolean;
+  } | null>(null);
+  const [importRevision, setImportRevision] = useState(0);
+  const [preImportBackup, setPreImportBackup] = useState<PreImportBackupRecord | null>(() =>
+    loadPreImportBackup()
   );
   const [pendingSnapshotImport, setPendingSnapshotImport] = useState<{
     parsed: ParsedProfileImport;
@@ -221,6 +247,16 @@ export function App() {
     () => buildFilingFormsMap(state.setup, computed),
     [state.setup, computed]
   );
+
+  const formsChecklist = useMemo(
+    () => buildFormsVerificationChecklist(state.setup, computed),
+    [state.setup, computed]
+  );
+
+  const formsChecklistPendingCount = useMemo(() => {
+    const acks = state.forms_checklist_acknowledgments ?? {};
+    return formsChecklist.filter((item) => !acks[item.id]).length;
+  }, [formsChecklist, state.forms_checklist_acknowledgments]);
 
   const handleUpdateSetup = (nextSetup: SetupConfig) => {
     setState((prev) => {
@@ -972,8 +1008,8 @@ export function App() {
     const payrollTaxesProjected = Math.round(
       Math.max(0, pnlComp.lines.payroll_taxes.projected)
     );
-    // Absorb at most +/-$1 of cent-rounding sum drift into OpEx so rounded K-1 OBI ties to $0
-    const targetObi = Math.round(pnlComp.ordinaryBusinessIncome.projected);
+    // Absorb at most +/-$1 of cent-rounding sum drift into OpEx so rounded pre-PTE & post-PTE K-1 OBI tie to $0
+    const targetPrePteObi = Math.round(pnlComp.prePteOrdinaryBusinessIncome.projected);
     const impliedObi =
       totalRev -
       totalW2 -
@@ -982,7 +1018,7 @@ export function App() {
       dbpContrib -
       emp401kProjected -
       rawOpExExclPayroll;
-    const obiCentDrift = impliedObi - targetObi;
+    const obiCentDrift = impliedObi - targetPrePteObi;
     const opExExclPayroll =
       Math.abs(obiCentDrift) <= 2 && rawOpExExclPayroll + obiCentDrift >= 0
         ? rawOpExExclPayroll + obiCentDrift
@@ -1130,6 +1166,34 @@ export function App() {
     });
   };
 
+  const handleSaveFormsCheckAck = (ack: FormsCheckAcknowledgment) => {
+    setState((prev) => ({
+      ...prev,
+      forms_checklist_acknowledgments: {
+        ...(prev.forms_checklist_acknowledgments ?? {}),
+        [ack.id]: ack,
+      },
+    }));
+  };
+
+  const handleReopenFormsCheckAck = (itemId: string) => {
+    setState((prev) => {
+      const nextAcks = { ...(prev.forms_checklist_acknowledgments ?? {}) };
+      delete nextAcks[itemId];
+      return {
+        ...prev,
+        forms_checklist_acknowledgments: nextAcks,
+      };
+    });
+  };
+
+  const handleResetAllFormsChecks = () => {
+    setState((prev) => ({
+      ...prev,
+      forms_checklist_acknowledgments: {},
+    }));
+  };
+
   const handlePushCadenceTo2026Schedule = (
     pnlSnapshot: PnlBalanceSheetState,
     pnlComp: ComputedPnlBalanceSheet
@@ -1239,19 +1303,34 @@ export function App() {
     }
   };
 
-  const handleConfirmSnapshotImport = (mode: SnapshotImportMode) => {
+  const handleConfirmSnapshotImport = (mode: SnapshotImportMode, customName?: string) => {
     if (!pendingSnapshotImport) return;
-    const { parsed } = pendingSnapshotImport;
+    const { parsed, filename } = pendingSnapshotImport;
     const targetId = workspaceMode === 'my_profile' ? myActiveProfile.id : undefined;
     const effectiveMode: SnapshotImportMode =
       workspaceMode === 'my_profile' ? mode : 'new_profile';
+
+    // Capture a full pre-import backup before modifying profileStore so the user can restore in one click
+    const backupRecord: PreImportBackupRecord = {
+      created_at: new Date().toISOString(),
+      previous_profile_name: activeProfile.name,
+      imported_filename: filename,
+      import_mode: effectiveMode,
+      workspace_mode: workspaceMode,
+      selected_year: selectedYear,
+      store: JSON.parse(JSON.stringify(profileStore)) as MultiProfileStore,
+    };
+    savePreImportBackup(backupRecord);
+    setPreImportBackup(backupRecord);
+
     const result = applyImportedSnapshotToStore(
       parsed,
       profileStore,
       effectiveMode,
-      targetId
+      targetId,
+      customName
     );
-    // Immediately persist to localStorage and switch active workspace so Horizon + Multi-State recalculate
+    // Immediately persist to localStorage, bump importRevision to remount views cleanly, and switch workspace
     saveMultiProfileStore(result.nextStore);
     setProfileStore(result.nextStore);
     if (workspaceMode !== 'my_profile') {
@@ -1260,15 +1339,48 @@ export function App() {
     }
     const importedActive = getActiveProfile(result.nextStore);
     setSelectedYear(importedActive.state.setup.anchor_actuals_year);
+    setImportRevision((prev) => prev + 1);
     setPendingSnapshotImport(null);
 
     const msg =
       result.mode === 'overwrite_active'
-        ? `Restored snapshot into "${result.importedNames[0]}" — Six-Year Horizon & Multi-State recalculated.`
+        ? `Overwrote "${result.importedNames[0]}" from ${filename} — Setup, Seven-Year Horizon, DBP & Cadence Forecast recalculated. Website Sample & Blank User untouched.`
         : result.importedCount === 1
-        ? `Imported "${result.importedNames[0]}" as a new profile and switched to it.`
-        : `Imported ${result.importedCount} profiles as new workspaces.`;
-    setImportNotice({ type: 'ok', text: msg });
+        ? `Imported "${result.importedNames[0]}" as a new isolated profile — Setup, Seven-Year Horizon, DBP & Cadence Forecast recalculated. Existing My Profile, Website Sample & Blank User untouched.`
+        : `Imported ${result.importedCount} isolated profiles (${result.importedNames.join(', ')}) and recalculated all schedules.`;
+    setImportNotice({ type: 'ok', text: msg, canUndoImport: true });
+  };
+
+  const handleRestorePreImportBackup = () => {
+    const backup = preImportBackup ?? loadPreImportBackup();
+    if (!backup) return;
+    const restoredStore = JSON.parse(JSON.stringify(backup.store)) as MultiProfileStore;
+    saveMultiProfileStore(restoredStore);
+    setProfileStore(restoredStore);
+    saveWorkspaceProfileMode(backup.workspace_mode);
+    setWorkspaceMode(backup.workspace_mode);
+    setSelectedYear(backup.selected_year);
+    setImportRevision((prev) => prev + 1);
+    clearPreImportBackup();
+    setPreImportBackup(null);
+    setImportNotice({
+      type: 'ok',
+      text: `Restored pre-import workspace ("${backup.previous_profile_name}") — all profiles and schedules reverted to exact pre-import state.`,
+    });
+  };
+
+  const handleLoadAuditFixture = () => {
+    const jsonText = buildDeterministicAuditFixtureJson();
+    handleImportProfilesJsonText(jsonText, AUDIT_FIXTURE_FILENAME);
+  };
+
+  const handleDownloadAuditFixture = () => {
+    const jsonText = buildDeterministicAuditFixtureJson();
+    triggerJsonDownload(jsonText, AUDIT_FIXTURE_FILENAME);
+    setImportNotice({
+      type: 'ok',
+      text: `Downloaded deterministic QA audit fixture (${AUDIT_FIXTURE_FILENAME}).`,
+    });
   };
 
   const handleImportJson = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1313,6 +1425,227 @@ export function App() {
   };
 
   const [exportingShadowReturn, setExportingShadowReturn] = useState(false);
+  const [isPrintingScreen, setIsPrintingScreen] = useState(false);
+  const [isExportingAllScreens, setIsExportingAllScreens] = useState(false);
+  const [printExportTimestamp, setPrintExportTimestamp] = useState<string | null>(null);
+  const [pdfMenuOpen, setPdfMenuOpen] = useState(false);
+  const printCleanupRef = useRef<(() => void) | null>(null);
+  const mainRef = useRef<HTMLElement | null>(null);
+  const pdfMenuRef = useRef<HTMLDivElement | null>(null);
+  const allScreensStageRefs = useRef<Partial<Record<WorkspaceTab, HTMLDivElement | null>>>({});
+
+  useEffect(() => {
+    if (!pdfMenuOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (pdfMenuRef.current && !pdfMenuRef.current.contains(e.target as Node)) {
+        setPdfMenuOpen(false);
+      }
+    };
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPdfMenuOpen(false);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleEsc);
+    };
+  }, [pdfMenuOpen]);
+
+  useEffect(() => {
+    return () => {
+      if (printCleanupRef.current) {
+        printCleanupRef.current();
+        printCleanupRef.current = null;
+      }
+      document.body.classList.remove('print-screen-mode');
+    };
+  }, []);
+
+  const waitForNextPaint = (): Promise<void> =>
+    new Promise((resolve) => {
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => resolve());
+      });
+    });
+
+  const handleExportScreenPdf = async (mode: 'auto' | 'download' | 'print' = 'auto') => {
+    if (isPrintingScreen || isExportingAllScreens) return;
+    setPdfMenuOpen(false);
+
+    const stamp = new Date().toLocaleString('en-US', {
+      year: 'numeric',
+      month: 'short',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+    });
+
+    const pdfMeta = {
+      profileName: activeProfile.name,
+      ein: state.setup.business_ein?.trim() || undefined,
+      website: state.setup.business_website?.trim() || undefined,
+      screenTitle: TAB_LABELS[activeTab],
+      activeTabId: activeTab,
+      selectedYear,
+      windowLabel: `${state.setup.forecast_years[0]}–${state.setup.forecast_years[state.setup.forecast_years.length - 1]}`,
+      sandboxLabel:
+        workspaceMode === 'test_persona'
+          ? 'Test Persona Sandbox'
+          : workspaceMode === 'blank_user'
+          ? 'Blank User Sandbox'
+          : null,
+      exportedAtLabel: stamp,
+    };
+
+    let restored = false;
+    let printListenersCleanup: (() => void) | null = null;
+    const restoreUiState = () => {
+      if (restored) return;
+      restored = true;
+      if (printListenersCleanup) {
+        printListenersCleanup();
+        printListenersCleanup = null;
+      }
+      document.body.classList.remove('print-screen-mode');
+      setIsPrintingScreen(false);
+      printCleanupRef.current = null;
+    };
+
+    setPrintExportTimestamp(stamp);
+    setIsPrintingScreen(true);
+    document.body.classList.add('print-screen-mode');
+    printCleanupRef.current = restoreUiState;
+
+    const runVectorDownload = (reason: 'direct' | 'iframe_blocked' | 'print_unavailable') => {
+      const container = mainRef.current;
+      if (!container) {
+        throw new Error('Active screen container was not ready for PDF export.');
+      }
+      const result = exportActiveScreenToVectorPdf(container, pdfMeta);
+      if (reason === 'direct') {
+        setImportNotice({
+          type: 'ok',
+          text: `Downloaded landscape PDF "${result.filename}" (${result.pageCount} ${
+            result.pageCount === 1 ? 'page' : 'pages'
+          }).`,
+        });
+      } else if (reason === 'iframe_blocked') {
+        setImportNotice({
+          type: 'ok',
+          text: `Native print dialog is blocked in this embedded preview — downloaded landscape PDF "${result.filename}" (${result.pageCount} ${
+            result.pageCount === 1 ? 'page' : 'pages'
+          }) directly.`,
+        });
+      } else {
+        setImportNotice({
+          type: 'ok',
+          text: `Browser print dialog was blocked or unavailable — downloaded landscape PDF "${result.filename}" (${result.pageCount} ${
+            result.pageCount === 1 ? 'page' : 'pages'
+          }) directly.`,
+        });
+      }
+    };
+
+    let deferRestoreToAfterPrint = false;
+
+    try {
+      // Wait two animation frames so React renders all expanded collapsible sections before capture/print
+      await waitForNextPaint();
+
+      if (mode === 'download') {
+        runVectorDownload('direct');
+        return;
+      }
+
+      const inEmbeddedIframe = (() => {
+        try {
+          return window.self !== window.top;
+        } catch {
+          return true;
+        }
+      })();
+
+      const canCallNativePrint = typeof window.print === 'function';
+      if (!canCallNativePrint) {
+        runVectorDownload('print_unavailable');
+        return;
+      }
+
+      let beforePrintFired = false;
+      let afterPrintFired = false;
+      const onBeforePrint = () => {
+        beforePrintFired = true;
+      };
+      const onAfterPrint = () => {
+        afterPrintFired = true;
+        restoreUiState();
+      };
+
+      const printMql =
+        typeof window.matchMedia === 'function' ? window.matchMedia('print') : null;
+      const onMqlChange = (e: MediaQueryListEvent) => {
+        if (e.matches) {
+          beforePrintFired = true;
+        } else if (beforePrintFired) {
+          afterPrintFired = true;
+          restoreUiState();
+        }
+      };
+
+      window.addEventListener('beforeprint', onBeforePrint, { once: true });
+      window.addEventListener('afterprint', onAfterPrint, { once: true });
+      printMql?.addEventListener?.('change', onMqlChange);
+      printListenersCleanup = () => {
+        window.removeEventListener('beforeprint', onBeforePrint);
+        window.removeEventListener('afterprint', onAfterPrint);
+        printMql?.removeEventListener?.('change', onMqlChange);
+      };
+
+      let printThrew = false;
+      const t0 = performance.now();
+      try {
+        window.print();
+      } catch {
+        printThrew = true;
+      }
+      const elapsedMs = performance.now() - t0;
+
+      // Give asynchronous print previews a brief tick to signal beforeprint / print media
+      if (!printThrew && !beforePrintFired && !afterPrintFired && elapsedMs < 200) {
+        await new Promise((resolve) => window.setTimeout(resolve, 120));
+      }
+
+      const isActivelyPrinting = Boolean(printMql?.matches);
+      const nativePrintTriggered =
+        !printThrew &&
+        (beforePrintFired || afterPrintFired || isActivelyPrinting || elapsedMs >= 250);
+
+      if (!nativePrintTriggered) {
+        // Sandboxed preview iframe or popup/print blocker silently ignored window.print():
+        // fall back immediately to direct vector landscape PDF download while expanded DOM is live.
+        runVectorDownload(inEmbeddedIframe ? 'iframe_blocked' : 'print_unavailable');
+        return;
+      }
+
+      // Native print dialog opened successfully. If it is still open asynchronously, wait for afterprint.
+      if (!afterPrintFired && isActivelyPrinting) {
+        deferRestoreToAfterPrint = true;
+      }
+    } catch (err) {
+      setImportNotice({
+        type: 'error',
+        text:
+          err instanceof Error
+            ? `Screen PDF export failed: ${err.message}`
+            : 'Screen PDF export failed. Please try again.',
+      });
+    } finally {
+      if (!deferRestoreToAfterPrint) {
+        restoreUiState();
+      }
+    }
+  };
 
   const handleExportJson = () => {
     handleExportSingleProfile(activeProfile);
@@ -1398,6 +1731,7 @@ export function App() {
       icon: React.FC<{ className?: string }>;
       visible: boolean;
       count?: number;
+      pendingCount?: number;
     }[];
   }[] = useMemo(
     () => [
@@ -1410,7 +1744,7 @@ export function App() {
       {
         title: 'Planning & Strategy',
         items: [
-          { id: 'horizon', label: 'Six-Year Horizon', icon: CalendarRange, visible: true },
+          { id: 'horizon', label: 'Seven-Year Horizon', icon: CalendarRange, visible: true },
           {
             id: 'dbp',
             label: 'DBP & Retirement',
@@ -1451,18 +1785,92 @@ export function App() {
             icon: Compass,
             visible: true,
             count: formsMap.length,
+            pendingCount: formsChecklistPendingCount,
           },
           { id: 'scenarios', label: 'Scenarios & AI', icon: GitCompareArrows, visible: true },
         ],
       },
     ],
-    [state.setup, formsMap.length]
+    [state.setup, formsMap.length, formsChecklistPendingCount]
   );
 
   const navItems = useMemo(
     () => navSections.flatMap((section) => section.items),
     [navSections]
   );
+
+  const exportableAllScreenTabs = useMemo(() => {
+    const visibleIds = new Set(navItems.filter((item) => item.visible).map((item) => item.id));
+    return ALL_SCREENS_EXPORT_ORDER.filter((tabId) => visibleIds.has(tabId));
+  }, [navItems]);
+
+  const handleExportAllScreensPdf = async () => {
+    if (isPrintingScreen || isExportingAllScreens) return;
+    setPdfMenuOpen(false);
+
+    const stamp = new Date().toLocaleString('en-US', {
+      year: 'numeric',
+      month: 'short',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+    });
+
+    setPrintExportTimestamp(stamp);
+    setIsExportingAllScreens(true);
+
+    try {
+      // Allow React to mount all active screens in expanded print mode before DOM extraction
+      await waitForNextPaint();
+      await new Promise((resolve) => window.setTimeout(resolve, 60));
+
+      const sections: MultiScreenPdfSection[] = [];
+      for (const tabId of exportableAllScreenTabs) {
+        const containerEl = allScreensStageRefs.current[tabId];
+        if (containerEl) {
+          sections.push({
+            tabId,
+            title: TAB_LABELS[tabId],
+            containerEl,
+          });
+        }
+      }
+
+      if (sections.length === 0) {
+        throw new Error('Could not stage workspace screens for combined PDF export.');
+      }
+
+      const result = exportAllScreensToVectorPdf(sections, {
+        profileName: activeProfile.name,
+        ein: state.setup.business_ein?.trim() || undefined,
+        website: state.setup.business_website?.trim() || undefined,
+        selectedYear,
+        windowLabel: `${state.setup.forecast_years[0]}–${state.setup.forecast_years[state.setup.forecast_years.length - 1]}`,
+        sandboxLabel:
+          workspaceMode === 'test_persona'
+            ? 'Test Persona Sandbox'
+            : workspaceMode === 'blank_user'
+            ? 'Blank User Sandbox'
+            : null,
+        exportedAtLabel: stamp,
+      });
+
+      setImportNotice({
+        type: 'ok',
+        text: `Downloaded combined PDF "${result.filename}" (${result.sectionCount} screens · ${result.pageCount} pages).`,
+      });
+    } catch (err) {
+      setImportNotice({
+        type: 'error',
+        text: `Export All Screens PDF failed: ${
+          err instanceof Error ? err.message : 'Unable to generate combined PDF.'
+        }`,
+      });
+    } finally {
+      allScreensStageRefs.current = {};
+      setIsExportingAllScreens(false);
+    }
+  };
 
   // Redirect away from a tab if the active profile or module checklist hides it
   useEffect(() => {
@@ -1498,7 +1906,7 @@ export function App() {
       </div>
 
       <div className="px-4 py-3 border-b border-slate-100 text-xs text-slate-500 font-mono tabular-nums">
-        Window {state.setup.forecast_years[0]}–{state.setup.forecast_years[5]}
+        Window {state.setup.forecast_years[0]}–{state.setup.forecast_years[state.setup.forecast_years.length - 1]}
       </div>
 
       <nav className="flex-1 overflow-y-auto px-3 py-3 space-y-4" aria-label="Primary modules">
@@ -1530,9 +1938,21 @@ export function App() {
                       />
                       <span className="truncate">{item.label}</span>
                     </span>
-                    {item.count !== undefined && (
-                      <span className="font-mono text-[11px] text-slate-400">{item.count}</span>
-                    )}
+                    <span className="flex items-center gap-1.5 shrink-0">
+                      {item.pendingCount !== undefined && item.pendingCount > 0 && (
+                        <span
+                          title={`${item.pendingCount} pending verification ${
+                            item.pendingCount === 1 ? 'check' : 'checks'
+                          } in Check These Things`}
+                          className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300 font-mono text-[10px] font-semibold leading-none"
+                        >
+                          {item.pendingCount}
+                        </span>
+                      )}
+                      {item.count !== undefined && (
+                        <span className="font-mono text-[11px] text-slate-400">{item.count}</span>
+                      )}
+                    </span>
                   </button>
                 );
               })}
@@ -1607,6 +2027,9 @@ export function App() {
   );
 
   return (
+    <PrintExportContext.Provider
+      value={{ isPrintingScreen, exportTimestamp: printExportTimestamp }}
+    >
     <div className="min-h-screen flex bg-slate-50 text-slate-900">
       <input
         ref={importInputRef}
@@ -1704,7 +2127,7 @@ export function App() {
 
               <div className="hidden md:flex items-center gap-2 text-xs text-slate-500 truncate pl-2 border-l border-slate-200">
                 <span className="font-mono text-slate-700 whitespace-nowrap">
-                  {state.setup.forecast_years[0]}–{state.setup.forecast_years[5]}
+                  {state.setup.forecast_years[0]}–{state.setup.forecast_years[state.setup.forecast_years.length - 1]}
                 </span>
                 <span aria-hidden="true">/</span>
                 <span className="font-semibold text-slate-900 truncate">
@@ -1714,6 +2137,104 @@ export function App() {
             </div>
 
             <div className="flex items-center gap-2 shrink-0">
+              <div ref={pdfMenuRef} className="relative inline-flex items-stretch">
+                <button
+                  type="button"
+                  onClick={() => void handleExportScreenPdf('auto')}
+                  disabled={isPrintingScreen || isExportingAllScreens}
+                  title="Export the currently active screen as a searchable landscape PDF with all sections expanded (falls back to direct .pdf download if browser/iframe blocks print)"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-l-md hover:bg-slate-50 hover:border-slate-300 disabled:opacity-60 transition-colors whitespace-nowrap"
+                >
+                  <Printer className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                  <span className="hidden sm:inline">
+                    {isPrintingScreen ? 'Exporting PDF…' : 'Export Screen PDF'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPdfMenuOpen((v) => !v)}
+                  disabled={isPrintingScreen || isExportingAllScreens}
+                  aria-label="Export Screen PDF options"
+                  aria-expanded={pdfMenuOpen}
+                  aria-haspopup="menu"
+                  title="Choose single-screen PDF, All Screens combined PDF, or native browser print"
+                  className="inline-flex items-center justify-center px-1.5 py-1.5 text-slate-600 bg-white border border-l-0 border-slate-200 rounded-r-md hover:bg-slate-50 hover:text-slate-900 hover:border-slate-300 disabled:opacity-60 transition-colors"
+                >
+                  <ChevronDown className="w-3.5 h-3.5" />
+                </button>
+
+                {pdfMenuOpen && (
+                  <div
+                    role="menu"
+                    className="absolute right-0 top-full mt-1.5 w-64 rounded-lg border border-slate-200 bg-white shadow-lg py-1 z-40"
+                  >
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => void handleExportAllScreensPdf()}
+                      className="w-full px-3 py-2 text-left text-xs text-slate-800 hover:bg-teal-50/70 flex items-start gap-2.5 transition-colors"
+                    >
+                      <Layers className="w-3.5 h-3.5 text-teal-800 mt-0.5 shrink-0" />
+                      <div>
+                        <div className="font-semibold text-teal-900">
+                          Export All Screens PDF (.pdf)
+                        </div>
+                        <div className="text-[11px] text-slate-500 mt-0.5 leading-snug">
+                          Combined multi-section PDF ({exportableAllScreenTabs.length} active
+                          screens + Table of Contents)
+                        </div>
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => void handleExportScreenPdf('download')}
+                      className="w-full px-3 py-2 text-left text-xs text-slate-800 hover:bg-slate-50 flex items-start gap-2.5 border-t border-slate-100 transition-colors"
+                    >
+                      <FileDown className="w-3.5 h-3.5 text-slate-600 mt-0.5 shrink-0" />
+                      <div>
+                        <div className="font-semibold text-slate-900">
+                          Download Active Screen PDF (.pdf)
+                        </div>
+                        <div className="text-[11px] text-slate-500 mt-0.5 leading-snug">
+                          Direct vector PDF of the current tab only
+                        </div>
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => void handleExportScreenPdf('print')}
+                      className="w-full px-3 py-2 text-left text-xs text-slate-800 hover:bg-slate-50 flex items-start gap-2.5 border-t border-slate-100 transition-colors"
+                    >
+                      <Printer className="w-3.5 h-3.5 text-slate-500 mt-0.5 shrink-0" />
+                      <div>
+                        <div className="font-semibold text-slate-900">
+                          Print / Save Active Screen (Native)
+                        </div>
+                        <div className="text-[11px] text-slate-500 mt-0.5 leading-snug">
+                          Uses browser print dialog (auto-downloads .pdf if blocked)
+                        </div>
+                      </div>
+                    </button>
+                  </div>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleExportAllScreensPdf()}
+                disabled={isPrintingScreen || isExportingAllScreens}
+                title={`Export all ${exportableAllScreenTabs.length} active workspace screens into one combined multi-section landscape PDF with Table of Contents`}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-teal-900 bg-teal-50/80 border border-teal-200 rounded-md hover:bg-teal-100 hover:border-teal-300 disabled:opacity-60 transition-colors whitespace-nowrap"
+              >
+                <Layers className="w-3.5 h-3.5 text-teal-800 shrink-0" />
+                <span className="hidden lg:inline">
+                  {isExportingAllScreens ? 'Building All PDF…' : 'Export All Screens PDF'}
+                </span>
+                <span className="hidden sm:inline lg:hidden">
+                  {isExportingAllScreens ? 'Building…' : 'All PDF'}
+                </span>
+              </button>
               <button
                 type="button"
                 onClick={handleExportJson}
@@ -1746,34 +2267,86 @@ export function App() {
           {importNotice && (
             <div
               role={importNotice.type === 'error' ? 'alert' : 'status'}
-              className={`px-4 sm:px-6 py-2 border-b text-xs flex items-center justify-between gap-3 ${
+              className={`px-4 sm:px-6 py-2 border-b text-xs flex flex-wrap items-center justify-between gap-3 ${
                 importNotice.type === 'error'
                   ? 'bg-red-50 border-red-200 text-red-900'
                   : 'bg-emerald-50 border-emerald-200 text-emerald-900'
               }`}
             >
               <span className="font-medium">{importNotice.text}</span>
-              <button
-                type="button"
-                onClick={() => setImportNotice(null)}
-                aria-label="Dismiss notification"
-                className="text-[11px] font-semibold underline shrink-0"
-              >
-                Dismiss
-              </button>
+              <div className="flex items-center gap-3 shrink-0">
+                {importNotice.canUndoImport && preImportBackup && (
+                  <button
+                    type="button"
+                    onClick={handleRestorePreImportBackup}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold text-emerald-950 bg-white border border-emerald-300 rounded hover:bg-emerald-100 transition-colors"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    Restore Previous State
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setImportNotice(null)}
+                  aria-label="Dismiss notification"
+                  className="text-[11px] font-semibold underline shrink-0"
+                >
+                  Dismiss
+                </button>
+              </div>
             </div>
           )}
         </div>
 
-        {/* Active Module Viewport (keyed by workspaceMode + activeProfile.id to guarantee zero state bleed) */}
+        {/* Active Module Viewport (keyed by workspaceMode + activeProfile.id + importRevision to guarantee zero state bleed) */}
         <main
-          key={`${workspaceMode}:${activeProfile.id}`}
+          ref={mainRef}
+          key={`${workspaceMode}:${activeProfile.id}:${importRevision}`}
           className={
             activeTab === 'cadence_forecaster' || activeTab === 'dbp'
               ? 'flex-1 px-3 py-4 sm:px-4 sm:py-5 lg:px-5 lg:py-5 max-w-[1600px] w-full mx-auto'
+              : activeTab === 'horizon'
+              ? 'flex-1 px-3 py-4 sm:px-4 sm:py-5 lg:px-5 lg:py-6 max-w-[1520px] w-full mx-auto'
               : 'flex-1 p-4 sm:p-6 lg:p-8 max-w-[1280px] w-full mx-auto'
           }
         >
+          {/* Print-Only Header Banner (Page 1 of Export Screen PDF) */}
+          <div className="print-screen-banner">
+            <div className="min-w-0">
+              <div className="text-[13px] font-bold text-slate-950 tracking-tight leading-tight">
+                {activeProfile.name}
+                {state.setup.business_ein?.trim() ? (
+                  <span className="ml-2 font-mono font-normal text-[10px] text-slate-600">
+                    EIN {state.setup.business_ein.trim()}
+                  </span>
+                ) : null}
+              </div>
+              <div className="text-[10px] text-slate-600 mt-0.5">
+                <span className="font-semibold text-slate-800">{TAB_LABELS[activeTab]}</span>
+                {' · '}
+                Active Tax Year: <span className="font-mono font-semibold text-slate-900">{selectedYear}</span>
+                {' · '}
+                Window:{' '}
+                <span className="font-mono text-slate-800">
+                  {state.setup.forecast_years[0]}–{state.setup.forecast_years[state.setup.forecast_years.length - 1]}
+                </span>
+                {workspaceMode !== 'my_profile' && (
+                  <>
+                    {' · '}
+                    <span className="font-semibold text-amber-800">
+                      {workspaceMode === 'test_persona' ? 'Test Persona Sandbox' : 'Blank User Sandbox'}
+                    </span>
+                  </>
+                )}
+              </div>
+            </div>
+            <div className="text-right shrink-0 text-[10px] text-slate-600 font-mono tabular-nums">
+              <div>Exported {printExportTimestamp ?? new Date().toLocaleDateString('en-US')}</div>
+              {state.setup.business_website?.trim() && (
+                <div className="text-[9px] text-slate-500">{state.setup.business_website.trim()}</div>
+              )}
+            </div>
+          </div>
           {activeTab === 'horizon' && (
             <HorizonView
               setup={state.setup}
@@ -1900,7 +2473,16 @@ export function App() {
             />
           )}
 
-          {activeTab === 'forms' && <FormsMapView forms={formsMap} />}
+          {activeTab === 'forms' && (
+            <FormsMapView
+              forms={formsMap}
+              checklistItems={formsChecklist}
+              acknowledgments={state.forms_checklist_acknowledgments ?? {}}
+              onSaveAck={handleSaveFormsCheckAck}
+              onReopenAck={handleReopenFormsCheckAck}
+              onResetAllAcks={handleResetAllFormsChecks}
+            />
+          )}
 
           {activeTab === 'scenarios' && (
             <ScenariosAiView
@@ -1921,6 +2503,7 @@ export function App() {
           year1Computed={computed[0]}
           year2Computed={computed[1]}
           nextYear6={state.years[state.years.length - 1].tax_year + 1}
+          windowLength={state.years.length}
           onClose={() => setShowRollModal(false)}
           onConfirmRoll={handleConfirmRoll}
         />
@@ -1963,8 +2546,8 @@ export function App() {
           y26
         );
         const horizonReportMeta = {
-          moduleName: 'Six-Year Tax Horizon & CPA Package',
-          sourceMode: 'Working P&L Projection + Six-Year Tax Engine',
+          moduleName: 'Seven-Year Tax Horizon & CPA Package',
+          sourceMode: 'Working P&L Projection + Seven-Year Tax Engine',
           activeGoals: evaluatedGoals,
         };
         const handleDownloadHorizonCsv = () => {
@@ -2021,6 +2604,14 @@ export function App() {
           onExportSingleProfile={handleExportSingleProfile}
           onExportAllProfiles={handleExportAllProfiles}
           onImportProfilesJson={handleImportProfilesJsonText}
+          onLoadAuditFixture={handleLoadAuditFixture}
+          onDownloadAuditFixture={handleDownloadAuditFixture}
+          preImportBackupLabel={
+            preImportBackup
+              ? `before ${preImportBackup.imported_filename} · "${preImportBackup.previous_profile_name}"`
+              : null
+          }
+          onRestorePreImportBackup={preImportBackup ? handleRestorePreImportBackup : undefined}
         />
       )}
 
@@ -2031,11 +2622,165 @@ export function App() {
           filename={pendingSnapshotImport.filename}
           activeProfile={activeProfile}
           workspaceMode={workspaceMode}
+          existingProfileNames={profileStore.profiles.map((p) => p.name)}
           onConfirm={handleConfirmSnapshotImport}
           onCancel={() => setPendingSnapshotImport(null)}
         />
       )}
+      {/* Offscreen Read-Only Multi-Screen Staging Container (mounted ONLY during Export All Screens PDF) */}
+      {isExportingAllScreens && (
+        <PrintExportContext.Provider
+          value={{ isPrintingScreen: true, exportTimestamp: printExportTimestamp }}
+        >
+          <div
+            className="no-print fixed left-[-100000px] top-0 w-[1280px] pointer-events-none opacity-[0.001] -z-10"
+            data-all-screens-pdf-stage="true"
+          >
+            {exportableAllScreenTabs.map((tabId) => {
+              const noop = () => {};
+              const noopPushImpact = (): PushToHorizonImpact => ({
+                taxYear: state.setup.current_tax_year,
+                prevK1: 0,
+                newK1: 0,
+                k1Delta: 0,
+                prevAllInTax: 0,
+                newAllInTax: 0,
+                taxDelta: 0,
+              });
+              return (
+                <div
+                  key={`pdf-stage-${workspaceMode}-${activeProfile.id}-${tabId}`}
+                  ref={(el) => {
+                    allScreensStageRefs.current[tabId] = el;
+                  }}
+                >
+                  {tabId === 'setup' && (
+                    <SetupView
+                      setup={state.setup}
+                      workspaceMode={workspaceMode}
+                      onSwitchWorkspaceMode={noop}
+                      onResetSandboxMode={noop}
+                      onUpdateSetup={noop}
+                      onReprojectForecast={noop}
+                    />
+                  )}
+                  {tabId === 'horizon' && (
+                    <HorizonView
+                      setup={state.setup}
+                      years={state.years}
+                      computed={computed}
+                      issues={issues}
+                      guardrailAcknowledgments={state.guardrail_acknowledgments ?? {}}
+                      archivedYears={state.archived_years}
+                      selectedYear={selectedYear}
+                      scheduleView={state.schedule_view}
+                      onUpdateSetup={noop}
+                      onUpdateScheduleView={noop}
+                      onUpdateYear={noop}
+                      onSaveGuardrailAck={noop}
+                      onReopenGuardrailAck={noop}
+                      onSelectYear={noop}
+                      onNavigate={noop}
+                      onOpenCpaPackage={noop}
+                      onExportShadowReturn={noop}
+                      exportingShadowReturn={false}
+                      cadenceRevenueDrift={cadenceHorizonSync?.drift ?? null}
+                    />
+                  )}
+                  {tabId === 'dbp' && (
+                    <DbpView
+                      setup={state.setup}
+                      years={state.years}
+                      computed={computed}
+                      selectedYear={selectedYear}
+                      onSelectYear={noop}
+                      onUpdateYear={noop}
+                      onUpdateSetup={noop}
+                      onApplyPresetState={noop}
+                    />
+                  )}
+                  {tabId === 'cadence_forecaster' && (
+                    <TransactionCadenceView
+                      setup={state.setup}
+                      cadenceState={activeCadenceState}
+                      planningGoals={activePlanningGoals}
+                      issues={issues}
+                      guardrailAcknowledgments={state.guardrail_acknowledgments ?? {}}
+                      year2025Computed={computed.find((c) => c.tax_year === 2025) ?? computed[0]}
+                      year2026Computed={
+                        computed.find((c) => c.tax_year === state.setup.current_tax_year) ??
+                        computed[1]
+                      }
+                      computedYears={computed}
+                      onUpdateCadenceState={noop}
+                      onSyncGlCapitalContributionsByYear={noop}
+                      onUpdatePlanningGoals={noop}
+                      onPushTo2026Schedule={noopPushImpact}
+                      onNavigate={noop}
+                      onExportShadowReturn={noop}
+                      exportingShadowReturn={false}
+                    />
+                  )}
+                  {tabId === 'scorp' && (
+                    <SCorpView
+                      setup={state.setup}
+                      years={state.years}
+                      computed={computed}
+                      selectedYear={selectedYear}
+                      onSelectYear={noop}
+                      onUpdateYear={noop}
+                      pnlState={activePnlState}
+                      onUpdatePnlState={noop}
+                    />
+                  )}
+                  {tabId === 'multistate' && (
+                    <MultiStateView
+                      setup={state.setup}
+                      years={state.years}
+                      computed={computed}
+                      selectedYear={selectedYear}
+                      onSelectYear={noop}
+                      onUpdateYear={noop}
+                      onUpdateSetup={noop}
+                    />
+                  )}
+                  {tabId === 'form1040' && (
+                    <Form1040View
+                      setup={state.setup}
+                      years={state.years}
+                      computed={computed}
+                      selectedYear={selectedYear}
+                      onSelectYear={noop}
+                      onUpdateYear={noop}
+                      onUpdateSetup={noop}
+                    />
+                  )}
+                  {tabId === 'forms' && (
+                    <FormsMapView
+                      forms={formsMap}
+                      checklistItems={formsChecklist}
+                      acknowledgments={state.forms_checklist_acknowledgments ?? {}}
+                      onSaveAck={noop}
+                      onReopenAck={noop}
+                      onResetAllAcks={noop}
+                    />
+                  )}
+                  {tabId === 'scenarios' && (
+                    <ScenariosAiView
+                      state={state}
+                      baselineComputed={computed}
+                      issues={issues}
+                      onAdoptScenario={noop}
+                    />
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </PrintExportContext.Provider>
+      )}
     </div>
+    </PrintExportContext.Provider>
   );
 }
 

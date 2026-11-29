@@ -10,6 +10,7 @@ interface RollForwardModalProps {
   year1Computed: ComputedTaxYear;
   year2Computed: ComputedTaxYear;
   nextYear6: number;
+  windowLength?: number;
   onClose: () => void;
   onConfirmRoll: (overrides: {
     w2_wages_total: number;
@@ -27,6 +28,7 @@ export const RollForwardModal: React.FC<RollForwardModalProps> = ({
   year1Computed,
   year2Computed,
   nextYear6,
+  windowLength = 7,
   onClose,
   onConfirmRoll,
 }) => {
@@ -48,10 +50,10 @@ export const RollForwardModal: React.FC<RollForwardModalProps> = ({
         <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-4">
           <div>
             <h2 id="roll-modal-title" className="text-base font-semibold text-slate-900">
-              Roll Six-Year Window Forward (+1 Year)
+              Roll {windowLength === 7 ? 'Seven-Year' : `${windowLength}-Year`} Window Forward (+1 Year)
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Module 3 §4 · Retire {year1.tax_year} actuals, promote &amp; lock {year2.tax_year} as new Year 1, and open {nextYear6} as Year 6.
+              Module 3 §4 · Retire {year1.tax_year} actuals, promote &amp; lock {year2.tax_year} as new Year 1, and open {nextYear6} as Year {windowLength}.
             </p>
           </div>
           <button
@@ -85,7 +87,7 @@ export const RollForwardModal: React.FC<RollForwardModalProps> = ({
               <div className="mt-0.5 text-slate-600">Reconcile filed figures below</div>
             </div>
             <div className="p-3 rounded-md bg-slate-50 border border-slate-200">
-              <div className="text-slate-500 font-medium">3. Append Year 6</div>
+              <div className="text-slate-500 font-medium">3. Append Year {windowLength}</div>
               <div className="mt-1 font-mono font-semibold text-slate-900">
                 New Slot: {nextYear6}
               </div>

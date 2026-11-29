@@ -4,8 +4,10 @@ import {
   Check,
   Copy,
   Download,
+  FlaskConical,
   Pencil,
   Plus,
+  RotateCcw,
   Search,
   Trash2,
   Upload,
@@ -42,6 +44,10 @@ interface ProfilesManagerModalProps {
   onExportSingleProfile: (profile: TaxProfileRecord) => void;
   onExportAllProfiles: () => void;
   onImportProfilesJson: (rawText: string, filename?: string) => { ok: boolean; message: string; staged?: boolean };
+  onLoadAuditFixture?: () => void;
+  onDownloadAuditFixture?: () => void;
+  preImportBackupLabel?: string | null;
+  onRestorePreImportBackup?: () => void;
 }
 
 type ProfileFilter = 'all' | 'scorp' | 'core_1040' | 'multistate' | 'retirement';
@@ -67,6 +73,10 @@ export const ProfilesManagerModal: React.FC<ProfilesManagerModalProps> = ({
   onExportSingleProfile,
   onExportAllProfiles,
   onImportProfilesJson,
+  onLoadAuditFixture,
+  onDownloadAuditFixture,
+  preImportBackupLabel,
+  onRestorePreImportBackup,
 }) => {
   const [mode, setMode] = useState<'list' | 'create'>(initialMode);
   const [searchQuery, setSearchQuery] = useState('');
@@ -282,6 +292,31 @@ export const ProfilesManagerModal: React.FC<ProfilesManagerModalProps> = ({
                   <Upload className="w-3.5 h-3.5 text-slate-500" />
                   Import JSON
                 </button>
+                {onLoadAuditFixture && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onLoadAuditFixture();
+                      onClose();
+                    }}
+                    title="Load the deterministic Meridian Advisory LLC QA JSON fixture through the standard import flow (My Profile, Website Sample, and Blank User stay untouched)"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-teal-900 bg-teal-50 border border-teal-200 rounded-md hover:bg-teal-100/80 transition-colors"
+                  >
+                    <FlaskConical className="w-3.5 h-3.5 text-teal-700" />
+                    Load Test JSON
+                  </button>
+                )}
+                {onDownloadAuditFixture && (
+                  <button
+                    type="button"
+                    onClick={onDownloadAuditFixture}
+                    title="Download the deterministic QA audit JSON fixture (.json) to inspect or modify before importing"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-600 bg-white border border-slate-300 rounded-md hover:bg-slate-50 transition-colors"
+                  >
+                    <Download className="w-3.5 h-3.5 text-slate-500" />
+                    Fixture
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={onExportAllProfiles}
@@ -338,6 +373,26 @@ export const ProfilesManagerModal: React.FC<ProfilesManagerModalProps> = ({
               className="text-[11px] font-medium underline"
             >
               Dismiss
+            </button>
+          </div>
+        )}
+
+        {/* Pre-Import Backup Restore Strip */}
+        {mode === 'list' && preImportBackupLabel && onRestorePreImportBackup && (
+          <div className="px-5 py-2 text-xs border-b border-amber-200 bg-amber-50/80 text-amber-950 flex flex-wrap items-center justify-between gap-2 shrink-0">
+            <span className="font-medium">
+              Pre-import backup available ({preImportBackupLabel})
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                onRestorePreImportBackup();
+                onClose();
+              }}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold text-amber-950 bg-white border border-amber-300 rounded hover:bg-amber-100 transition-colors"
+            >
+              <RotateCcw className="w-3 h-3 text-amber-700" />
+              Restore Pre-Import Backup
             </button>
           </div>
         )}
@@ -529,8 +584,12 @@ export const ProfilesManagerModal: React.FC<ProfilesManagerModalProps> = ({
                               <span className="text-slate-300">·</span>
                               <span>
                                 Window {profile.state.setup.forecast_years[0]}–
-                                {profile.state.setup.forecast_years[5]} (TY{' '}
-                                {profile.state.setup.current_tax_year})
+                                {
+                                  profile.state.setup.forecast_years[
+                                    profile.state.setup.forecast_years.length - 1
+                                  ]
+                                }{' '}
+                                (TY {profile.state.setup.current_tax_year})
                               </span>
                               {profile.state.setup.has_scorp && profile.entity_ein && (
                                 <>

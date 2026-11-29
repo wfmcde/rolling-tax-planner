@@ -7,6 +7,10 @@ import type {
   TaxYearRecord,
 } from '../types/tax';
 import { formatCurrency, formatPercent } from '../utils/format';
+import {
+  formatMarginalBracketSummary,
+  formatRothIraGuardrailSummary,
+} from '../utils/personTax';
 import { formatTaxBalanceDue, getYearTaxBalances } from '../utils/taxPayments';
 import { resolveIrmaaThresholdForYear, setIrmaaThresholdOverride } from '../engine/irmaa';
 import { SAMPLE_GENERIC_RETURN_TEXT } from '../data/profiles';
@@ -520,7 +524,11 @@ export const Form1040View: React.FC<Form1040ViewProps> = ({
                         setup.filing_status === 'married_filing_jointly'
                           ? ` · Spouse ${formatCurrency(comp.form_1040_out.spouse_ss_gross)} (${comp.form_1040_out.spouse_ss_status})`
                           : ''
-                      } · Taxable: ${formatCurrency(comp.form_1040_out.social_security_taxable)}`
+                      } · Taxable (Ln 6b): ${formatCurrency(comp.form_1040_out.social_security_taxable)}${
+                        comp.form_1040_out.primary_ss_breakdown && comp.tax_year > setup.anchor_actuals_year
+                          ? ` | ${comp.form_1040_out.primary_ss_breakdown.formula_summary}`
+                          : ''
+                      }`
                     : `Taxable portion computed: ${formatCurrency(comp.form_1040_out.social_security_taxable)}`
                 }
               />
@@ -658,10 +666,17 @@ export const Form1040View: React.FC<Form1040ViewProps> = ({
 
           {(() => {
             const fedBalances = getYearTaxBalances(comp, setup);
+            const bracketSummary = formatMarginalBracketSummary(
+              yr.tax_year,
+              setup.filing_status,
+              comp.form_1040_out
+            );
             const summaryRows: Array<{
               label: string;
               code: string;
               value: string;
+              subLabel?: string;
+              tooltip?: string;
               bold?: boolean;
               accent?: boolean;
               positive?: boolean;
@@ -689,9 +704,11 @@ export const Form1040View: React.FC<Form1040ViewProps> = ({
                 value: formatCurrency(-comp.form_1040_out.qualified_business_income_deduction),
               },
               {
-                label: 'Taxable Income',
+                label: 'Taxable Income (Line 15)',
                 code: 'taxable_income',
                 value: formatCurrency(comp.form_1040_out.taxable_income),
+                subLabel: bracketSummary.badgeText,
+                tooltip: bracketSummary.detailTooltip,
                 bold: true,
               },
               {
@@ -732,6 +749,8 @@ export const Form1040View: React.FC<Form1040ViewProps> = ({
                 label: 'Marginal Federal Tax Rate',
                 code: 'marginal_tax_rate',
                 value: formatPercent(comp.form_1040_out.marginal_tax_rate, 0),
+                subLabel: bracketSummary.form1040SubLabel,
+                tooltip: bracketSummary.detailTooltip,
               },
               {
                 label: 'Effective Federal Tax Rate (% of AGI)',
@@ -742,25 +761,36 @@ export const Form1040View: React.FC<Form1040ViewProps> = ({
             return (
               <dl className="divide-y divide-slate-100 text-xs">
                 {summaryRows.map((row) => (
-                  <div key={row.code} className="py-2.5 flex items-center justify-between gap-4">
+                  <div
+                    key={row.code}
+                    className="py-2.5 flex items-center justify-between gap-4"
+                    title={row.tooltip}
+                  >
                     <div>
                       <dt className={row.bold ? 'font-semibold text-slate-900' : 'text-slate-600'}>
                         {row.label}
                       </dt>
                       <div className="text-[11px] font-mono text-slate-400">{row.code}</div>
                     </div>
-                    <dd
-                      className={`font-mono tabular-nums ${
-                        row.accent
-                          ? 'text-base font-semibold text-teal-800'
-                          : row.positive
-                          ? 'text-sm font-semibold text-emerald-700'
-                          : row.bold
-                          ? 'text-sm font-semibold text-slate-900'
-                          : 'text-slate-800'
-                      }`}
-                    >
-                      {row.value}
+                    <dd className="text-right">
+                      <div
+                        className={`font-mono tabular-nums ${
+                          row.accent
+                            ? 'text-base font-semibold text-teal-800'
+                            : row.positive
+                            ? 'text-sm font-semibold text-emerald-700'
+                            : row.bold
+                            ? 'text-sm font-semibold text-slate-900'
+                            : 'text-slate-800'
+                        }`}
+                      >
+                        {row.value}
+                      </div>
+                      {row.subLabel && (
+                        <div className="text-[10.5px] font-mono tabular-nums text-slate-500 mt-0.5">
+                          {row.subLabel}
+                        </div>
+                      )}
                     </dd>
                   </div>
                 ))}
@@ -903,6 +933,65 @@ export const Form1040View: React.FC<Form1040ViewProps> = ({
                       )}
                   </div>
                 )}
+              </div>
+            );
+          })()}
+
+          {setup.has_401k_or_ira && (() => {
+            const rothSummary = formatRothIraGuardrailSummary(
+              yr.tax_year,
+              setup.filing_status,
+              comp.form_1040_out,
+              yr.form_1040.tax_exempt_interest || 0,
+              setup.has_scorp
+            );
+            const currentMagi =
+              comp.form_1040_out.adjusted_gross_income + (yr.form_1040.tax_exempt_interest || 0);
+            const toneClass =
+              rothSummary.badgeTone === 'danger'
+                ? 'bg-red-50 border-red-200 text-red-800'
+                : rothSummary.badgeTone === 'warning'
+                ? 'bg-amber-50 border-amber-200 text-amber-800'
+                : 'bg-emerald-50 border-emerald-200 text-emerald-800';
+            return (
+              <div
+                className="pt-3 border-t border-slate-200 space-y-1.5 text-xs"
+                title={rothSummary.detailTooltip}
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <div className="font-semibold text-slate-800">
+                      Roth IRA MAGI Phase-Out Guardrail ({yr.tax_year})
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-0.5">
+                      MAGI{' '}
+                      <span className="font-mono font-medium text-slate-800">
+                        {formatCurrency(currentMagi)}
+                      </span>{' '}
+                      vs.{' '}
+                      <span className="font-mono font-medium text-slate-700">
+                        {formatCurrency(comp.form_1040_out.roth_ira_phaseout_start)}–
+                        {formatCurrency(comp.form_1040_out.roth_ira_phaseout_end)}
+                      </span>{' '}
+                      · W-2/SE Box 1:{' '}
+                      <span className="font-mono font-medium text-slate-700">
+                        {formatCurrency(comp.form_1040_out.roth_ira_earned_income)}
+                      </span>
+                    </div>
+                  </div>
+                  <span
+                    className={`inline-flex items-center px-2 py-0.5 rounded border text-[10.5px] font-mono font-semibold whitespace-nowrap shrink-0 ${toneClass}`}
+                  >
+                    {rothSummary.badgeText}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600">
+                  <span>{rothSummary.statusHeading}</span>
+                  <span className="font-mono tabular-nums font-medium text-slate-800">
+                    Allowable: {formatCurrency(comp.form_1040_out.roth_ira_allowable_total)} /{' '}
+                    {formatCurrency(comp.form_1040_out.roth_ira_statutory_max_total)} max
+                  </span>
+                </div>
               </div>
             );
           })()}

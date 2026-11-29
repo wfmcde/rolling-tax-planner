@@ -18,6 +18,7 @@ import {
   type TaxReductionScratchpadInput,
 } from '../engine/taxReductionLevers';
 import { formatCompactCurrency, formatCurrency } from '../utils/format';
+import { usePrintExport } from '../context/PrintExportContext';
 
 interface TaxReductionLeversDrawerProps {
   setup: SetupConfig;
@@ -53,7 +54,9 @@ export const TaxReductionLeversDrawer: React.FC<TaxReductionLeversDrawerProps> =
     [setup, years, computed]
   );
 
+  const { isPrintingScreen } = usePrintExport();
   const [isOpen, setIsOpen] = useState(false);
+  const effectiveIsOpen = isPrintingScreen || isOpen;
   const [activeTaxYear, setActiveTaxYear] = useState<number | null>(null);
   const [scratchByYear, setScratchByYear] = useState<
     Record<number, TaxReductionScratchpadInput>
@@ -204,14 +207,14 @@ export const TaxReductionLeversDrawer: React.FC<TaxReductionLeversDrawerProps> =
       <button
         type="button"
         onClick={() => setIsOpen((prev) => !prev)}
-        aria-expanded={isOpen}
+        aria-expanded={effectiveIsOpen}
         className="w-full px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-left bg-slate-50/70 hover:bg-slate-50 transition-colors"
       >
         <div className="flex items-center gap-2.5 min-w-0">
-          {isOpen ? (
-            <ChevronDown className="w-4 h-4 text-teal-700 shrink-0" />
+          {effectiveIsOpen ? (
+            <ChevronDown className="no-print-screen w-4 h-4 text-teal-700 shrink-0" />
           ) : (
-            <ChevronRight className="w-4 h-4 text-teal-700 shrink-0" />
+            <ChevronRight className="no-print-screen w-4 h-4 text-teal-700 shrink-0" />
           )}
           <SlidersHorizontal className="w-4 h-4 text-teal-700 shrink-0" />
           <div className="min-w-0">
@@ -236,13 +239,13 @@ export const TaxReductionLeversDrawer: React.FC<TaxReductionLeversDrawerProps> =
             </p>
           </div>
         </div>
-        <span className="text-xs font-medium text-teal-800 whitespace-nowrap shrink-0">
-          {isOpen ? 'Collapse drawer' : 'Open levers & scratchpad'}
+        <span className="no-print-screen text-xs font-medium text-teal-800 whitespace-nowrap shrink-0">
+          {effectiveIsOpen ? 'Collapse drawer' : 'Open levers & scratchpad'}
         </span>
       </button>
 
       {/* Collapsible Drawer Body */}
-      {isOpen && (
+      {effectiveIsOpen && (
         <div className="border-t border-slate-200 p-4 sm:p-5 space-y-5">
           {/* Flagged Unlocked Year Selector + Active Trigger Summary */}
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 pb-3 border-b border-slate-100">
@@ -487,10 +490,17 @@ export const TaxReductionLeversDrawer: React.FC<TaxReductionLeversDrawerProps> =
                       . Fundable up to the S-Corp return filing or extension deadline without year-end cash rush.
                     </p>
                     <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-[10px] font-mono text-slate-500">
-                        §415(b) Ceiling Headroom:{' '}
-                        {formatCurrency(Math.max(0, activeAnalysis.dbpTopUp.headroomToCeiling))}
-                      </span>
+                      {activeAnalysis.dbpTopUp.headroomToCeiling < -1 ? (
+                        <span className="text-[10px] font-mono font-medium text-red-700">
+                          §415(b) Ceiling: $0 room (+
+                          {formatCurrency(Math.abs(activeAnalysis.dbpTopUp.headroomToCeiling))} over)
+                        </span>
+                      ) : (
+                        <span className="text-[10px] font-mono text-slate-500">
+                          §415(b) Ceiling Room:{' '}
+                          {formatCurrency(Math.max(0, activeAnalysis.dbpTopUp.headroomToCeiling))}
+                        </span>
+                      )}
                       <button
                         type="button"
                         onClick={() => onSelectYear(activeAnalysis.taxYear, 'dbp')}
@@ -523,7 +533,12 @@ export const TaxReductionLeversDrawer: React.FC<TaxReductionLeversDrawerProps> =
                       <span className="font-mono text-slate-800">
                         {formatCurrency(activeAnalysis.employer401k.currentUsedDollars)}
                       </span>{' '}
-                      ({Number((activeAnalysis.employer401k.appliedRate * 100).toFixed(1))}%) vs.{' '}
+                      (
+                      {activeAnalysis.employer401k.cappedBy415c &&
+                      activeAnalysis.employer401k.effectiveRate !== undefined
+                        ? `${Number((activeAnalysis.employer401k.effectiveRate * 100).toFixed(1))}% eff. · §415(c) cap`
+                        : `${Number((activeAnalysis.employer401k.appliedRate * 100).toFixed(1))}%`}
+                      ) vs.{' '}
                       <span className="font-mono text-slate-800">
                         {formatCurrency(activeAnalysis.employer401k.statutoryMaxDollars)}
                       </span>{' '}
@@ -569,7 +584,7 @@ export const TaxReductionLeversDrawer: React.FC<TaxReductionLeversDrawerProps> =
                     Quick-Test Scratchpad ({activeAnalysis.taxYear}) — Test Before Committing
                   </h3>
                   <p className="text-[11px] text-slate-600">
-                    Runs the live 6-year tax engine in sandbox mode to preview MAGI vs. the{' '}
+                    Runs the live 7-year tax engine in sandbox mode to preview MAGI vs. the{' '}
                     {simulation.irmaaCoverageYear} IRMAA cliff, Senior Deduction recovery, and total tax savings.
                   </p>
                 </div>

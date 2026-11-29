@@ -10,6 +10,7 @@ import type { ComputedTaxYear, SetupConfig } from '../types/tax';
 import { getPersonNames } from '../engine/scheduleCatalog';
 import { DEFAULT_PROFILE_SEED } from '../data/profiles';
 import { formatCurrency } from '../utils/format';
+import { usePrintExport } from '../context/PrintExportContext';
 
 interface VerificationCheckpointsCardProps {
   setup: SetupConfig;
@@ -151,8 +152,10 @@ export const VerificationCheckpointsCard: React.FC<VerificationCheckpointsCardPr
   const exactCount = checkpoints.filter((c) => c.computed === c.target).length;
   const mismatchCount = checkpoints.length - exactCount;
 
+  const { isPrintingScreen } = usePrintExport();
   // Default to collapsed whenever all checkpoints pass; auto-expand whenever any checkpoint fails
   const [expanded, setExpanded] = useState<boolean>(() => mismatchCount > 0);
+  const effectiveExpanded = isPrintingScreen || expanded;
   const prevMismatchCountRef = useRef<number>(mismatchCount);
 
   useEffect(() => {
@@ -166,7 +169,7 @@ export const VerificationCheckpointsCard: React.FC<VerificationCheckpointsCardPr
     <div className="bg-white border border-slate-200 rounded-lg">
       <div
         className={`px-5 py-3.5 ${
-          expanded ? 'border-b border-slate-200' : ''
+          effectiveExpanded ? 'border-b border-slate-200' : ''
         } flex flex-col lg:flex-row lg:items-center justify-between gap-3`}
       >
         <div className="flex items-start gap-2.5">
@@ -194,7 +197,7 @@ export const VerificationCheckpointsCard: React.FC<VerificationCheckpointsCardPr
         </div>
 
         {/* Independent 2025 Primary & Spouse SS Test Controls + Collapse Toggle */}
-        <div className="flex flex-wrap items-center gap-3 shrink-0">
+        <div className="no-print-screen flex flex-wrap items-center gap-3 shrink-0">
           <div className="flex items-center gap-1.5 text-xs">
             <span className="text-slate-500 font-medium">2025 {primaryName} SS:</span>
             <div
@@ -253,9 +256,9 @@ export const VerificationCheckpointsCard: React.FC<VerificationCheckpointsCardPr
             type="button"
             onClick={() => setExpanded((e) => !e)}
             className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 hover:text-slate-900 px-2 py-1 rounded border border-slate-200 bg-white"
-            aria-expanded={expanded}
+            aria-expanded={effectiveExpanded}
           >
-            {expanded ? (
+            {effectiveExpanded ? (
               <>
                 Hide <ChevronUp className="w-3.5 h-3.5" />
               </>
@@ -268,7 +271,7 @@ export const VerificationCheckpointsCard: React.FC<VerificationCheckpointsCardPr
         </div>
       </div>
 
-      {expanded && (
+      {effectiveExpanded && (
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse min-w-[760px]">
             <thead>

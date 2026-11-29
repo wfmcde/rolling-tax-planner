@@ -10,7 +10,14 @@ import type {
 import type { EvaluatedPlanningGoal } from './planningGoals';
 import { buildCpaHorizonSummary, reconcileCpaGoalsWithHorizon } from './cpaHorizonSummary';
 import { getPersonNames } from './scheduleCatalog';
-import { getSetupBusinessIdentity, getSetupStates, getStateFullName } from '../utils/setupHelpers';
+import {
+  getSetupBusinessIdentity,
+  getSetupStates,
+  getStateFullName,
+  resolveStateApportionmentForYear,
+} from '../utils/setupHelpers';
+import { computeForm7203StockBasis, computeScorpEntityPteTax } from './scorpShared';
+import { STATE_TAX_RULES } from './taxEngine';
 import {
   buildTestPersonaPnl,
   DEFAULT_PROFILE_SEED,
@@ -590,7 +597,10 @@ export interface ComputedPnlBalanceSheet {
   totalOperatingExpensesDeductible: ComputedColumnTriple; // Excl. W-2 & Retirement, includes Payroll Taxes & 50% deductible meals
   totalOperatingExpensesExclPayroll: ComputedColumnTriple; // Excl. W-2, Employer Payroll Taxes, SEHI & Retirement (matches Horizon/1120-S OpEx)
   totalOperatingExpensesBook: ComputedColumnTriple; // Excl. W-2 & Retirement, 100% gross meals
-  ordinaryBusinessIncome: ComputedColumnTriple; // Form 1120-S Line 22 (Excl. Sch K Interest)
+  prePteOrdinaryBusinessIncome: ComputedColumnTriple; // Form 1120-S OBI before Entity-Level State PTE deduction
+  pteEntityTaxDeduction: number; // Deductible Entity-Level State PTE tax (shared with Six-Year Horizon)
+  pteEntityTaxByState: Record<string, number>; // Entity-Level State PTE tax breakdown by state code
+  ordinaryBusinessIncome: ComputedColumnTriple; // Form 1120-S Line 22 / K-1 Box 1 (Post-PTE, Excl. Sch K Interest)
   scheduleKInterest: ComputedColumnTriple; // Form 1120-S Sch K Line 4
   bookNetIncome: ComputedColumnTriple; // Ordinary Business Income + Sch K Interest - 50% Nondeductible Meals
   // Balance Sheet & Form 7203
@@ -829,8 +839,8 @@ export function calculatePnlBalanceSheet(
     filed2025: round2(nonMealOpEx.filed2025 + lines.meals_gross.filed2025),
   };
 
-  // Form 1120-S Line 22 excludes Schedule K Line 4 portfolio Interest Income
-  const ordinaryBusinessIncome: ComputedColumnTriple = {
+  // Form 1120-S Pre-PTE Ordinary Business Income (Excludes Schedule K Line 4 portfolio Interest Income)
+  const prePteOrdinaryBusinessIncome: ComputedColumnTriple = {
     ytd: round2(
       totalRevenue.ytd -
         totalCompensation.ytd -
@@ -857,6 +867,66 @@ export function calculatePnlBalanceSheet(
     ),
   };
 
+  // Single shared Entity-Level State PTE Tax Deduction formula (identical to taxEngine.ts):
+  // When S-Corp PTE is elected for the projection year, entity PTE tax is deducted on Form 1120-S
+  // before arriving at Line 22 / K-1 Box 1 Ordinary Business Income and Form 7203 Stock Basis.
+  let pteEntityTaxDeduction = 0;
+  let pteEntityTaxByState: Record<string, number> = {};
+  const isScorpActive = setup ? setup.has_scorp : true;
+  if (isScorpActive && yearProjectedComputed && prePteOrdinaryBusinessIncome.projected > 0) {
+    const resolvedSplit = setup
+      ? resolveStateApportionmentForYear(setup, state.projection_year)
+      : { activeStates: [], primaryCode: '', secondaryCode: '', split: {} as Record<string, number> };
+    const setupStates = setup
+      ? getSetupStates(setup)
+      : { primaryStateCode: '', secondaryStateCode: '' };
+    const pCode = resolvedSplit.primaryCode || setupStates.primaryStateCode;
+    const sCode = resolvedSplit.secondaryCode || setupStates.secondaryStateCode;
+    const multiStatePteActive = Boolean(
+      setup?.multi_state_active || resolvedSplit.activeStates.length > 1
+    );
+    const hasLiveSplitRev =
+      multiStatePteActive &&
+      totalRevenue.projected > 0 &&
+      (lines.ca_revenue.projected > 0 || lines.az_revenue.projected > 0);
+    const livePrimaryApp = hasLiveSplitRev
+      ? lines.ca_revenue.projected / totalRevenue.projected
+      : null;
+    const liveSecondaryApp = hasLiveSplitRev
+      ? lines.az_revenue.projected / totalRevenue.projected
+      : null;
+    const allowYearPte = yearProjectedComputed.is_locked_actuals
+      ? Boolean(setup?.has_pte && yearProjectedComputed.scorp_in.pte_election_active)
+      : true;
+
+    const pteResult = computeScorpEntityPteTax({
+      prePteOrdinaryIncome: prePteOrdinaryBusinessIncome.projected,
+      stateFilings: yearProjectedComputed.state_filings_out ?? [],
+      multiStateActive: multiStatePteActive,
+      allowYearPte,
+      getEffectiveApportionment: (stateCode, fallback) => {
+        if (stateCode === pCode && livePrimaryApp !== null) return livePrimaryApp;
+        if (stateCode === sCode && liveSecondaryApp !== null) return liveSecondaryApp;
+        if (Object.prototype.hasOwnProperty.call(resolvedSplit.split, stateCode)) {
+          return (resolvedSplit.split[stateCode] ?? 0) / 100;
+        }
+        return fallback;
+      },
+      stateTaxRules: STATE_TAX_RULES,
+      roundResult: 'cents',
+    });
+    pteEntityTaxDeduction = pteResult.pteTaxPaidTotal;
+    pteEntityTaxByState = pteResult.pteTaxPaidByState;
+  }
+
+  // Form 1120-S Line 22 / Schedule K-1 Box 1 (Post-PTE, matching Six-Year Horizon identically)
+  const ordinaryBusinessIncome: ComputedColumnTriple = {
+    ytd: prePteOrdinaryBusinessIncome.ytd,
+    remaining: round2(prePteOrdinaryBusinessIncome.remaining - pteEntityTaxDeduction),
+    projected: round2(prePteOrdinaryBusinessIncome.projected - pteEntityTaxDeduction),
+    filed2025: prePteOrdinaryBusinessIncome.filed2025,
+  };
+
   const scheduleKInterest = lines.schedule_k_interest;
 
   const bookNetIncome: ComputedColumnTriple = {
@@ -878,7 +948,7 @@ export function calculatePnlBalanceSheet(
     ),
   };
 
-  // Balance Sheet & Form 7203 Stock Basis Projection
+  // Balance Sheet & Form 7203 Stock Basis Projection (single shared formula with Six-Year Horizon)
   const bs = state.balance_sheet;
   const beginningStockBasis =
     bs.beginning_stock_basis_override !== null
@@ -890,27 +960,22 @@ export function calculatePnlBalanceSheet(
     bs.capital_contributions_ytd + bs.capital_contributions_remaining
   );
 
-  // IRC §1367(a) ordering:
-  // 1. Beginning Basis + Positive K-1 Ordinary Income + Schedule K Interest Income + Capital Contributions
-  // 2. Minus Distributions (excess = Form 8949 Long-Term Capital Gain)
-  // 3. Minus Nondeductible Expenses (50% Meals Sch M-1) & Ordinary Loss (not below $0)
-  const positiveIncome = Math.max(0, ordinaryBusinessIncome.projected);
-  const positiveSchKInterest = Math.max(0, scheduleKInterest.projected);
-  const ordinaryLoss =
-    ordinaryBusinessIncome.projected < 0 ? Math.abs(ordinaryBusinessIncome.projected) : 0;
-  const basisAvailableBeforeDraws = round2(
-    beginningStockBasis +
-      positiveIncome +
-      positiveSchKInterest +
-      projectedCapitalContributionsTotal
-  );
-  const projectedExcessDistributionGain = round2(
-    Math.max(0, projectedDrawsTotal - Math.max(0, basisAvailableBeforeDraws))
-  );
-  const basisAfterDraws = round2(Math.max(0, basisAvailableBeforeDraws - projectedDrawsTotal));
-  const projectedEndingStockBasis = round2(
-    Math.max(0, basisAfterDraws - mealsNondeductible50.projected - ordinaryLoss)
-  );
+  // IRC §1367(a) ordering via shared `computeForm7203StockBasis` on post-PTE K-1 Ordinary Income:
+  const sharedBasis = computeForm7203StockBasis({
+    beginningBasis: beginningStockBasis,
+    k1OrdinaryIncome: ordinaryBusinessIncome.projected,
+    schedKInterest: scheduleKInterest.projected,
+    capitalContributions: projectedCapitalContributionsTotal,
+    distributions: projectedDrawsTotal,
+    nondeductibleExpenses: mealsNondeductible50.projected,
+    roundResult: 'cents',
+  });
+  const positiveIncome = sharedBasis.positiveIncome;
+  const positiveSchKInterest = sharedBasis.positiveSchKInterest;
+  const ordinaryLoss = sharedBasis.ordinaryLoss;
+  const basisAvailableBeforeDraws = sharedBasis.basisAvailableBeforeDraws;
+  const projectedExcessDistributionGain = sharedBasis.excessDistributionCapitalGain;
+  const projectedEndingStockBasis = sharedBasis.endingStockBasis;
   const drawsExceedBasis = projectedExcessDistributionGain > 0;
   const basisShortfall = projectedExcessDistributionGain;
 
@@ -997,6 +1062,9 @@ export function calculatePnlBalanceSheet(
     totalOperatingExpensesDeductible,
     totalOperatingExpensesExclPayroll,
     totalOperatingExpensesBook,
+    prePteOrdinaryBusinessIncome,
+    pteEntityTaxDeduction,
+    pteEntityTaxByState,
     ordinaryBusinessIncome,
     scheduleKInterest,
     bookNetIncome,

@@ -21,7 +21,8 @@ export type OpexScalingMode = 'revenue_proportional' | 'fixed_inflation';
 
 export interface ForecastAssumptions {
   inflation_rate: number; // e.g., 0.025 (2.5%)
-  ss_cola_rate: number; // e.g., 0.026 (2.6% historical average SS COLA, applied Current Year + 1)
+  ss_cola_2027_rate?: number; // e.g., 0.036 (3.6% confirmed statutory 2027 SSA COLA)
+  ss_cola_rate: number; // e.g., 0.026 (2.6% forward SSA COLA for 2028–2031+)
   medicare_inflation_rate: number; // e.g., 0.055 (5.5% historical average Medicare inflation, applied Current Year + 1)
   irmaa_threshold_growth_rate?: number; // e.g., 0.03 (3.0%/yr applied to 2027+ from $218k 2026 MFJ baseline, rounded to $1,000)
   revenue_growth_rate: number; // e.g., 0.04 (4%)
@@ -79,6 +80,12 @@ export interface DbpActuarialConfig {
   historical_high_3_w2: number;
   /** Beginning-of-Year (BOY) DBP trust assets for the anchor year (first year in window) */
   boy_assets_anchor: number;
+  /**
+   * Optional actual End-of-Year (EOY) DBP trust balance for the anchor year, which becomes
+   * BOY trust assets for the first forecast year (e.g. 2025 EOY / 2026 BOY = $863,000).
+   * When null/undefined, anchor-year EOY compounds from boy_assets_anchor using trust_growth_rate.
+   */
+  eoy_assets_anchor_override?: number | null;
   /** Plan Year number (1..10+) for the anchor year (first year in window) */
   plan_year_anchor: number;
   /** Assumed annual DBP trust investment growth rate (decimal, e.g. 0, 0.05) */
@@ -174,6 +181,22 @@ export interface Form1040Inputs {
   locked_federal_tax_override?: number;
 }
 
+export interface PersonSsYearBreakdown {
+  base_annual: number;
+  base_source: 'setup_monthly' | 'base_year_override' | 'year_override' | 'none';
+  cola_annual_rate: number;
+  cola_cumulative_factor: number;
+  cola_adjusted_annual: number;
+  drc_months_accrued: number;
+  drc_percent: number;
+  drc_multiplier: number;
+  annualized_with_drc: number;
+  paid_months: number;
+  gross_paid: number;
+  is_manual_override: boolean;
+  formula_summary: string;
+}
+
 export interface Form1040Outputs {
   primary_ss_gross: number;
   spouse_ss_gross: number;
@@ -181,6 +204,8 @@ export interface Form1040Outputs {
   spouse_ss_mode: SsYearMode;
   primary_ss_status: string;
   spouse_ss_status: string;
+  primary_ss_breakdown?: PersonSsYearBreakdown;
+  spouse_ss_breakdown?: PersonSsYearBreakdown;
   social_security_gross_effective: number;
   social_security_taxable: number;
   sehi_medicare_premiums_effective: number;
@@ -195,6 +220,12 @@ export interface Form1040Outputs {
   employer_401k_bill: number;
   employer_401k_total: number;
   employer_401k_rate_applied: number;
+  employer_401k_uncapped_total?: number;
+  employer_401k_capped_by_415c?: boolean;
+  employer_401k_cap_reason?: 'none' | 'comp_100pct' | 'dollar_cap' | 'both' | 'detailed_input';
+  employer_401k_effective_rate?: number;
+  employer_401k_catchup_recharacterized?: number;
+  employer_401k_limit_415c?: number;
   dbp_and_ps_tax_reduction: number;
   personal_fica_tax: number;
   total_income: number;
@@ -207,6 +238,9 @@ export interface Form1040Outputs {
   preferential_income: number;
   next_bracket_headroom: number | null;
   next_bracket_rate: number | null;
+  marginal_bracket_floor: number;
+  marginal_bracket_ceiling: number | null;
+  marginal_bracket_income_in_band: number;
   federal_income_tax: number;
   niit_tax: number;
   marginal_tax_rate: number;
@@ -226,7 +260,25 @@ export interface Form1040Outputs {
   irmaa_annual_surcharge: number;
   primary_medicare_base_annual: number;
   spouse_medicare_base_annual: number;
+  roth_ira_phaseout_start: number;
+  roth_ira_phaseout_end: number;
+  roth_ira_statutory_max_primary: number;
+  roth_ira_statutory_max_spouse: number;
+  roth_ira_statutory_max_total: number;
+  roth_ira_magi_allowed_total: number;
+  roth_ira_earned_income: number;
+  roth_ira_allowable_total: number;
+  roth_ira_phaseout_cushion: number;
+  roth_ira_status: RothIraGuardrailStatus;
 }
+
+export type RothIraGuardrailStatus =
+  | 'eligible'
+  | 'near_phaseout'
+  | 'partial_phaseout'
+  | 'reduced_contribution'
+  | 'phased_out'
+  | 'no_earned_income';
 
 export interface StateSourcingItem {
   state_code: string;
@@ -719,6 +771,8 @@ export interface PlannerState {
   planning_goals?: PlanningGoalGuardrail[];
   /** Profile-isolated map of acknowledged guardrail findings keyed by `${rule_id}:${tax_year ?? 'global'}` */
   guardrail_acknowledgments?: Record<string, GuardrailAcknowledgment>;
+  /** Profile-isolated map of acknowledged IRS Forms Map "Check These Things" verification items keyed by item id */
+  forms_checklist_acknowledgments?: Record<string, FormsCheckAcknowledgment>;
 }
 
 export type WorkspaceTab =
@@ -732,6 +786,12 @@ export type WorkspaceTab =
   | 'forms'
   | 'scenarios';
 
+export type FormPreparerRole =
+  | 'cpa'
+  | 'plan_admin_tpa'
+  | 'plan_admin_custodian'
+  | 'custodian_plan_admin';
+
 export interface FilingFormRequirement {
   form_code: string;
   jurisdiction: 'Federal' | string;
@@ -741,6 +801,36 @@ export interface FilingFormRequirement {
   driven_by: string;
   active_years: number[];
   notes: string;
+  prepared_by_role: FormPreparerRole;
+  prepared_by_label: string;
+  cpa_scope_note: string;
+}
+
+export type FormsCheckCategory = 'Individual' | 'Entity' | 'Retirement' | 'State & PTE';
+
+export interface FormsCheckItem {
+  /** Stable deterministic checklist key (e.g., "az_pte_rate_verify") */
+  id: string;
+  title: string;
+  category: FormsCheckCategory;
+  severity: 'warning' | 'info';
+  form_ref: string;
+  target_years: string;
+  details: string;
+  action_hint: string;
+}
+
+export interface FormsCheckAcknowledgment {
+  /** Matches FormsCheckItem.id */
+  id: string;
+  /** ISO date string (YYYY-MM-DD) when first checked/acknowledged */
+  acknowledged_at: string;
+  /** Optional ISO date string (YYYY-MM-DD) when note was last updated */
+  updated_at?: string;
+  /** Optional user/CPA review note */
+  note: string;
+  /** Snapshot of item title when acknowledged */
+  item_title: string;
 }
 
 export interface ScenarioDefinition {

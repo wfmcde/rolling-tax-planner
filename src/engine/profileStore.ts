@@ -23,6 +23,7 @@ import {
   loadSavedPayeeAliases,
 } from './cadenceEngine';
 import { PNL_LINE_ITEMS } from './pnlBalanceSheet';
+import { computeStatutoryEmployerPayrollTaxes } from './scorpShared';
 import { ALL_SCHEDULE_ITEM_IDS } from './scheduleCatalog';
 import { createDefaultPersonProfile } from '../utils/personTax';
 import {
@@ -41,6 +42,17 @@ export const LEGACY_STATE_STORAGE_KEY = 'rolling-tax-planner-state-v7';
 export const WORKSPACE_MODE_STORAGE_KEY = 'rolling-tax-planner-workspace-mode-v1';
 export const TEST_PERSONA_STORAGE_KEY = 'rolling-tax-planner-test-persona-v1';
 export const BLANK_USER_STORAGE_KEY = 'rolling-tax-planner-blank-user-v1';
+export const PRE_IMPORT_BACKUP_STORAGE_KEY = 'rolling-tax-planner-pre-import-backup-v1';
+
+export interface PreImportBackupRecord {
+  created_at: string;
+  previous_profile_name: string;
+  imported_filename: string;
+  import_mode: SnapshotImportMode;
+  workspace_mode: WorkspaceProfileMode;
+  selected_year: number;
+  store: MultiProfileStore;
+}
 
 export interface OptionalModuleDefinition {
   key: keyof ProfileModuleFlags;
@@ -252,6 +264,94 @@ export function createBlankCadenceForecasterState(projectionYear: number): Caden
   };
 }
 
+/**
+ * Builds a Transaction Cadence Forecaster state pre-synced to an imported scenario's
+ * projection year when the JSON payload did not include raw QBO transactions/overrides.
+ * Returns a blank $0 state when the projection year has no S-Corp activity (preserving Blank User).
+ */
+export function buildCadenceStateSyncedFromYear(
+  projYr: TaxYearRecord | undefined,
+  priorEndingBasis: number | null,
+  setup: SetupConfig
+): CadenceForecasterState {
+  const yearProj =
+    projYr?.tax_year ?? setup.current_tax_year ?? setup.forecast_years[1] ?? 2026;
+  const blank = createBlankCadenceForecasterState(yearProj);
+  if (!projYr || !setup.has_scorp) return blank;
+
+  const sc = projYr.scorp_1120s;
+  const isMfj = setup.filing_status === 'married_filing_jointly';
+  const gross = Math.max(0, sc.gross_receipts_revenue ?? 0);
+  const caRev = Math.max(0, sc.ca_revenue ?? 0);
+  const azRev = Math.max(0, sc.az_revenue ?? 0);
+  const billW2 = Math.max(0, sc.bill_w2_wages ?? 0);
+  const debraW2 = isMfj ? Math.max(0, sc.debra_w2_wages ?? 0) : 0;
+  const opEx = Math.max(0, sc.operating_expenses ?? 0);
+  const draws = Math.max(0, sc.scorp_distributions_total ?? 0);
+  const capContrib = Math.max(0, sc.capital_contributions ?? 0);
+  const schedKInt = Math.max(0, sc.schedule_k_interest_income ?? 0);
+  const nondedMeals = Math.max(0, sc.schedule_k_nondeductible_expenses ?? 0);
+  const sehi = Math.max(
+    0,
+    typeof projYr.form_1040.sehi_medicare_override === 'number' &&
+      Number.isFinite(projYr.form_1040.sehi_medicare_override)
+      ? projYr.form_1040.sehi_medicare_override
+      : projYr.form_1040.health_insurance_premiums ?? 0
+  );
+  const employerPayrollTaxes =
+    sc.payroll_taxes_input !== undefined
+      ? Math.round(Math.max(0, sc.payroll_taxes_input))
+      : computeStatutoryEmployerPayrollTaxes(
+          billW2,
+          debraW2,
+          yearProj,
+          setup.assumptions.inflation_rate ?? 0.025,
+          isMfj
+        );
+
+  const hasActivity =
+    gross > 0 || caRev > 0 || azRev > 0 || billW2 > 0 || debraW2 > 0 || opEx > 0 || draws > 0;
+  if (!hasActivity) return blank;
+
+  const overrides: CadenceForecasterState['pnl_line_overrides'] = {};
+  if (caRev > 0) overrides.ca_revenue = { ytd: caRev, remaining: 0 };
+  if (azRev > 0) overrides.az_revenue = { ytd: azRev, remaining: 0 };
+  if (caRev === 0 && azRev === 0 && gross > 0) {
+    overrides.ca_revenue = { ytd: gross, remaining: 0 };
+  }
+  if (billW2 > 0) overrides.bill_officer_w2 = { ytd: billW2, remaining: 0 };
+  if (debraW2 > 0) overrides.debra_salaries_wages = { ytd: debraW2, remaining: 0 };
+  if (sehi > 0) overrides.sehi_medicare = { ytd: sehi, remaining: 0 };
+  if (employerPayrollTaxes > 0) {
+    overrides.payroll_taxes = { ytd: employerPayrollTaxes, remaining: 0 };
+  }
+  if (nondedMeals > 0) {
+    overrides.meals_gross = { ytd: nondedMeals * 2, remaining: 0 };
+    const remainingOpEx = Math.max(0, opEx - nondedMeals);
+    if (remainingOpEx > 0) overrides.other_deductions = { ytd: remainingOpEx, remaining: 0 };
+  } else if (opEx > 0) {
+    overrides.other_deductions = { ytd: opEx, remaining: 0 };
+  }
+  if (schedKInt > 0) {
+    overrides.schedule_k_interest = { ytd: schedKInt, remaining: 0 };
+  }
+
+  return {
+    ...blank,
+    source_label: `Synced from Imported JSON (${yearProj} Schedule)`,
+    pnl_line_overrides: overrides,
+    balance_sheet: {
+      ...blank.balance_sheet,
+      member_draws_ytd: draws,
+      member_draws_remaining: 0,
+      capital_contributions_ytd: capContrib,
+      capital_contributions_remaining: 0,
+      beginning_stock_basis_override:
+        priorEndingBasis !== null ? priorEndingBasis : sc.stock_basis_beginning ?? null,
+    },
+  };
+}
+
 function createCleanPersonProfile(): ReturnType<typeof createDefaultPersonProfile> {
   return {
     birth_date: '',
@@ -356,7 +456,7 @@ export function createBlankProfilePlannerState(options: NewProfileOptions): Plan
       ? Math.round(options.tax_year)
       : 2026;
   const anchorYear = currentTaxYear - 1;
-  const forecastYears = [0, 1, 2, 3, 4, 5].map((offset) => anchorYear + offset);
+  const forecastYears = [0, 1, 2, 3, 4, 5, 6].map((offset) => anchorYear + offset);
   const entityType: EntityType = options.modules.has_scorp
     ? options.entity_type === 'none'
       ? 'scorp_llc'
@@ -394,6 +494,7 @@ export function createBlankProfilePlannerState(options: NewProfileOptions): Plan
     dbp_actuarial: {
       historical_high_3_w2: 0,
       boy_assets_anchor: 0,
+      eoy_assets_anchor_override: null,
       plan_year_anchor: 1,
       trust_growth_rate: 0,
       valuation_interest_rate: 0.05,
@@ -405,10 +506,11 @@ export function createBlankProfilePlannerState(options: NewProfileOptions): Plan
     residency_change_active: false,
     anchor_actuals_year: anchorYear,
     current_tax_year: currentTaxYear,
-    forecast_length: 6,
+    forecast_length: 7,
     forecast_years: forecastYears,
     assumptions: {
       inflation_rate: 0.025,
+      ss_cola_2027_rate: 0.036,
       ss_cola_rate: 0.026,
       medicare_inflation_rate: 0.055,
       irmaa_threshold_growth_rate: 0.03,
@@ -717,11 +819,27 @@ function normalizeProfileRecord(raw: TaxProfileRecord): TaxProfileRecord {
       typeof raw.state.guardrail_acknowledgments === 'object'
         ? raw.state.guardrail_acknowledgments
         : {},
+    forms_checklist_acknowledgments:
+      raw.state?.forms_checklist_acknowledgments &&
+      typeof raw.state.forms_checklist_acknowledgments === 'object'
+        ? raw.state.forms_checklist_acknowledgments
+        : {},
   });
   const yearProj =
     normalizedState.setup.current_tax_year ?? normalizedState.setup.forecast_years[1] ?? 2026;
+  const projIdx = normalizedState.years.findIndex((y) => y.tax_year === yearProj);
+  const projYr = projIdx >= 0 ? normalizedState.years[projIdx] : normalizedState.years[1];
+  const priorBasis =
+    projYr?.scorp_1120s.stock_basis_beginning ??
+    normalizedState.pnl_balance_sheet?.balance_sheet.beginning_stock_basis_override ??
+    null;
+
   if (!normalizedState.cadence_forecaster) {
-    normalizedState.cadence_forecaster = createBlankCadenceForecasterState(yearProj);
+    normalizedState.cadence_forecaster = buildCadenceStateSyncedFromYear(
+      projYr,
+      priorBasis,
+      normalizedState.setup
+    );
   } else if (!Array.isArray(normalizedState.cadence_forecaster.payee_aliases)) {
     normalizedState.cadence_forecaster = {
       ...normalizedState.cadence_forecaster,
@@ -912,6 +1030,68 @@ export function saveIsolatedSandboxProfile(
     }
   } catch {
     // Ignore storage quota or private-mode errors
+  }
+}
+
+export function savePreImportBackup(backup: PreImportBackupRecord): void {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(PRE_IMPORT_BACKUP_STORAGE_KEY, JSON.stringify(backup));
+    }
+  } catch {
+    // Ignore storage quota or private-mode errors
+  }
+}
+
+export function loadPreImportBackup(): PreImportBackupRecord | null {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const raw = window.localStorage.getItem(PRE_IMPORT_BACKUP_STORAGE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as Partial<PreImportBackupRecord>;
+      if (
+        parsed?.store &&
+        Array.isArray(parsed.store.profiles) &&
+        parsed.store.profiles.length > 0 &&
+        typeof parsed.previous_profile_name === 'string'
+      ) {
+        return {
+          created_at:
+            typeof parsed.created_at === 'string' ? parsed.created_at : new Date().toISOString(),
+          previous_profile_name: parsed.previous_profile_name,
+          imported_filename:
+            typeof parsed.imported_filename === 'string' ? parsed.imported_filename : 'snapshot.json',
+          import_mode:
+            parsed.import_mode === 'overwrite_active' ? 'overwrite_active' : 'new_profile',
+          workspace_mode:
+            parsed.workspace_mode === 'test_persona' || parsed.workspace_mode === 'blank_user'
+              ? parsed.workspace_mode
+              : 'my_profile',
+          selected_year:
+            typeof parsed.selected_year === 'number' && Number.isFinite(parsed.selected_year)
+              ? parsed.selected_year
+              : 2025,
+          store: {
+            version: 1,
+            active_profile_id: parsed.store.active_profile_id || parsed.store.profiles[0].id,
+            profiles: parsed.store.profiles.map(normalizeProfileRecord),
+          },
+        };
+      }
+    }
+  } catch {
+    // Ignore corrupt backup entries
+  }
+  return null;
+}
+
+export function clearPreImportBackup(): void {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.removeItem(PRE_IMPORT_BACKUP_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage errors
   }
 }
 
@@ -1303,14 +1483,19 @@ export function applyImportedSnapshotToStore(
   parsed: ParsedProfileImport,
   existingStore: MultiProfileStore,
   mode: SnapshotImportMode = 'new_profile',
-  targetProfileId?: string
+  targetProfileId?: string,
+  customName?: string
 ): ImportProfilesResult {
   const now = new Date().toISOString();
 
   // Overwrite mode applies strictly to single-profile snapshots and keeps target profile ID intact
   if (mode === 'overwrite_active' && parsed.profiles.length === 1) {
     const targetId = targetProfileId || existingStore.active_profile_id;
-    const incoming = deepClone(parsed.profiles[0]);
+    const incomingRaw = deepClone(parsed.profiles[0]);
+    const incoming: TaxProfileRecord = {
+      ...incomingRaw,
+      state: reconcileDerivedPlannerState(incomingRaw.state),
+    };
     const targetExists = existingStore.profiles.some((p) => p.id === targetId);
     if (targetExists) {
       const nextProfiles = existingStore.profiles.map((existing) =>
@@ -1338,6 +1523,7 @@ export function applyImportedSnapshotToStore(
 
   // Default safe mode: Import as New Profile(s) with freshly minted unique IDs (never clobbers existing profiles)
   const existingIds = new Set(existingStore.profiles.map((p) => p.id));
+  const existingNames = new Set(existingStore.profiles.map((p) => p.name.trim().toLowerCase()));
   const mintUniqueId = (): string => {
     let candidate = generateProfileId();
     while (existingIds.has(candidate)) {
@@ -1346,13 +1532,34 @@ export function applyImportedSnapshotToStore(
     existingIds.add(candidate);
     return candidate;
   };
+  const mintUniqueName = (baseName: string): string => {
+    const trimmed = baseName.trim() || 'Imported Profile';
+    if (!existingNames.has(trimmed.toLowerCase())) {
+      existingNames.add(trimmed.toLowerCase());
+      return trimmed;
+    }
+    let candidate = `${trimmed} (Imported)`;
+    let suffix = 2;
+    while (existingNames.has(candidate.toLowerCase())) {
+      candidate = `${trimmed} (Imported ${suffix})`;
+      suffix++;
+    }
+    existingNames.add(candidate.toLowerCase());
+    return candidate;
+  };
 
-  const importedRecords: TaxProfileRecord[] = parsed.profiles.map((rec) => {
+  const importedRecords: TaxProfileRecord[] = parsed.profiles.map((rec, idx) => {
     const cloned = deepClone(rec);
+    const desiredName =
+      idx === 0 && parsed.profiles.length === 1 && customName?.trim()
+        ? customName.trim()
+        : cloned.name;
     return {
       ...cloned,
       id: mintUniqueId(),
+      name: mintUniqueName(desiredName),
       updated_at: now,
+      state: reconcileDerivedPlannerState(cloned.state),
     };
   });
 
@@ -1372,8 +1579,9 @@ export function importProfilesFromJson(
   rawText: string,
   existingStore: MultiProfileStore,
   mode: SnapshotImportMode = 'new_profile',
-  targetProfileId?: string
+  targetProfileId?: string,
+  customName?: string
 ): ImportProfilesResult {
   const parsed = parseAndValidateProfileSnapshot(rawText);
-  return applyImportedSnapshotToStore(parsed, existingStore, mode, targetProfileId);
+  return applyImportedSnapshotToStore(parsed, existingStore, mode, targetProfileId, customName);
 }

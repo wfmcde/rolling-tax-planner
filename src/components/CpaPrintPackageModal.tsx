@@ -24,6 +24,7 @@ import {
   type CpaHorizonSummaryTable,
   type PnlHorizonReconciliation,
 } from '../engine/cpaHorizonSummary';
+import { buildFilingFormsMap } from '../engine/formsMap';
 import { getPersonNames } from '../engine/scheduleCatalog';
 import {
   formatReasonableCompExplanationSummary,
@@ -353,10 +354,13 @@ export function buildStandalonePrintHtml({
     pnlState.projection_year,
     setup
   );
+  const filingForms =
+    computedYears && computedYears.length > 0 ? buildFilingFormsMap(setup, computedYears) : [];
   let nextSectionNum = setup.has_stock_basis !== false ? 4 : 3;
   const horizonSectionNum = horizonSummary ? nextSectionNum++ : 0;
   const goalsSectionNum = reconciledActiveGoals.length > 0 ? nextSectionNum++ : 0;
   const ackSectionNum = acknowledgedGuardrails.length > 0 ? nextSectionNum++ : 0;
+  const formsSectionNum = filingForms.length > 0 ? nextSectionNum++ : 0;
 
   const horizonSectionHtml = horizonSummary
     ? (() => {
@@ -370,9 +374,13 @@ export function buildStandalonePrintHtml({
               }</th>`
           )
           .join('');
-        const colDefs = `<col style="width:28%;" />${horizonSummary.years
-          .map(() => `<col style="width:10%;" />`)
-          .join('')}<col style="width:12%;" />`;
+        const yrCount = horizonSummary.years.length;
+        const yrWidth = yrCount >= 7 ? 9 : 10;
+        const totalWidth = 11;
+        const metricWidth = Math.max(20, 100 - yrCount * yrWidth - totalWidth);
+        const colDefs = `<col style="width:${metricWidth}%;" />${horizonSummary.years
+          .map(() => `<col style="width:${yrWidth}%;" />`)
+          .join('')}<col style="width:${totalWidth}%;" />`;
 
         let lastSec = '';
         const secHeaders: Record<string, string> = {
@@ -442,7 +450,7 @@ export function buildStandalonePrintHtml({
         </tbody>
       </table>
       <div class="h-footnote">
-        All ${e(firstYr)}&ndash;${e(lastYr)} figures tie directly to the 6-Year Horizon Tax Engine ($0 variance). Medicare IRMAA follows the statutory 2-year lookback (e.g., 2026 MAGI sets 2028 Medicare premiums).
+        All ${e(firstYr)}&ndash;${e(lastYr)} figures tie directly to the ${e(horizonSummary.years.length)}-Year Horizon Tax Engine ($0 variance). Medicare IRMAA follows the statutory 2-year lookback (e.g., 2026 MAGI sets 2028 Medicare premiums).
       </div>
     </section>`;
       })()
@@ -456,7 +464,7 @@ export function buildStandalonePrintHtml({
       Gross Receipts, OpEx, Officer W-2, SEHI, Payroll Taxes, DBP, 401(k), Capital Contributions &amp; Draws tie identically${
         pnlRecon.pteEntityTaxDeduction > 0
           ? ` &middot; Pre-PTE Working P&amp;L OBI ${e(
-              formatCurrency(pnlRecon.pnlObi)
+              formatCurrency(pnlRecon.prePtePnlObi)
             )} &minus; Entity PTE Deduction ${e(
               formatCurrency(pnlRecon.pteEntityTaxDeduction)
             )} = ${e(formatCurrency(pnlRecon.horizonObi))} Form 1120-S K-1 OBI`
@@ -469,11 +477,13 @@ export function buildStandalonePrintHtml({
         pnlRecon.projectionYear
       )} Horizon schedule (${
             pnlRecon.pteEntityTaxDeduction > 0
-              ? `Pre-PTE OBI ${e(formatCurrency(pnlRecon.pnlObi))} &minus; Entity PTE ${e(
+              ? `Pre-PTE OBI ${e(formatCurrency(pnlRecon.prePtePnlObi))} &minus; Entity PTE ${e(
                   formatCurrency(pnlRecon.pteEntityTaxDeduction)
-                )} vs. Horizon K-1 ${e(formatCurrency(pnlRecon.horizonObi))}, net delta ${e(
-                  pnlRecon.obiAfterPteVariance >= 0 ? '+' : ''
-                )}${e(formatCurrency(pnlRecon.obiAfterPteVariance))}`
+                )} = ${e(formatCurrency(pnlRecon.pnlObi))} vs. Horizon K-1 ${e(
+                  formatCurrency(pnlRecon.horizonObi)
+                )}, net delta ${e(pnlRecon.obiAfterPteVariance >= 0 ? '+' : '')}${e(
+                  formatCurrency(pnlRecon.obiAfterPteVariance)
+                )}`
               : `K-1 OBI delta ${e(pnlRecon.obiVariance >= 0 ? '+' : '')}${e(
                   formatCurrency(pnlRecon.obiVariance)
                 )}`
@@ -484,7 +494,7 @@ export function buildStandalonePrintHtml({
           )}%). Section ${horizonSectionNum} below shows the authoritative ${e(
             horizonSummary?.years[0] ?? 2025
           )}&ndash;${e(
-            horizonSummary?.years[horizonSummary.years.length - 1] ?? 2030
+            horizonSummary?.years[horizonSummary.years.length - 1] ?? 2031
           )} Horizon Tax Plan.
     </div>`
       : '';
@@ -542,6 +552,80 @@ export function buildStandalonePrintHtml({
       </table>
     </section>
       `
+      : '';
+
+  const formsScopeSectionHtml =
+    filingForms.length > 0
+      ? (() => {
+          const cpaFormsCount = filingForms.filter((f) => f.prepared_by_role === 'cpa').length;
+          const nonCpaForms = filingForms.filter((f) => f.prepared_by_role !== 'cpa');
+          return `
+    <section class="goals-section" style="margin-top:16px;">
+      <h2>${formsSectionNum}. Filing Scope &amp; Preparer Responsibilities (${filingForms.length} Active Forms &middot; ${cpaFormsCount} CPA Prepared${
+            nonCpaForms.length > 0
+              ? ` &middot; ${nonCpaForms.length} TPA / Plan Admin / Custodian — Not CPA Prepared`
+              : ''
+          })</h2>
+      ${
+        nonCpaForms.length > 0
+          ? `<div style="margin:6px 0 8px 0;padding:7px 10px;background:#fffbeb;border:1px solid #fcd34d;border-radius:5px;font-size:10px;color:#78350f;line-height:1.4;">
+        <strong>Non-CPA Retirement Filings (Informational / Third-Party Scope):</strong>
+        ${e(nonCpaForms.map((f) => `${f.form_code} [${f.prepared_by_label}]`).join(' · '))}.
+        These retirement filings are prepared or issued by the Plan Administrator, Enrolled Actuary (TPA), or Custodian — <strong>not prepared by the CPA</strong>.
+      </div>`
+          : ''
+      }
+      <table>
+        <thead>
+          <tr>
+            <th style="width:20%;">Form / Schedule</th>
+            <th style="width:18%;">Prepared By</th>
+            <th style="width:15%;">Due Date</th>
+            <th style="width:10%;">Years</th>
+            <th style="width:37%;">CPA Scope &amp; Responsibility Note</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${filingForms
+            .map((form) => {
+              const isCpa = form.prepared_by_role === 'cpa';
+              const yrsText =
+                form.active_years.length >= 4 &&
+                form.active_years[form.active_years.length - 1] - form.active_years[0] ===
+                  form.active_years.length - 1
+                  ? `${form.active_years[0]}&ndash;${form.active_years[form.active_years.length - 1]}`
+                  : form.active_years.join(', ');
+              const rowStyle = isCpa ? '' : 'background:#fffbeb;';
+              const badgeStyle = isCpa
+                ? 'background:#f0fdfa;color:#115e59;border-color:#99f6e4;'
+                : 'background:#fef3c7;color:#92400e;border-color:#fcd34d;';
+              return `
+          <tr style="${rowStyle}">
+            <td style="vertical-align:top;">
+              <strong class="mono">${e(form.form_code)}</strong>
+              <div class="goal-why" style="color:#64748b;margin-top:1px;">${e(form.jurisdiction)} &middot; ${e(form.category)}</div>
+            </td>
+            <td style="vertical-align:top;">
+              <span class="status-badge" style="${badgeStyle}">${e(form.prepared_by_label)}</span>
+              ${
+                !isCpa
+                  ? '<div style="font-size:9px;font-weight:700;color:#92400e;margin-top:2px;">Not CPA Prepared</div>'
+                  : ''
+              }
+            </td>
+            <td class="mono" style="vertical-align:top;">${e(form.due_date)}</td>
+            <td class="mono" style="vertical-align:top;white-space:nowrap;">${yrsText}</td>
+            <td style="vertical-align:top;">
+              <div class="goal-why" style="${isCpa ? 'color:#334155;' : 'color:#78350f;font-weight:600;'}">${e(form.cpa_scope_note)}</div>
+            </td>
+          </tr>`;
+            })
+            .join('')}
+        </tbody>
+      </table>
+    </section>
+      `;
+        })()
       : '';
 
   const pageTitle = `${entityName} — ${pnlState.projection_year} CPA Year-End Projection Package`;
@@ -1133,6 +1217,23 @@ export function buildStandalonePrintHtml({
         </thead>
         <tbody>
           ${pnlRowsHtml}
+          ${
+            computed.pteEntityTaxDeduction > 0
+              ? `<tr class="sub-row">
+            <td class="pad-l">Less: Entity-Level State PTE Tax Deduction (${e(
+              Object.entries(computed.pteEntityTaxByState)
+                .filter(([, amt]) => amt > 0)
+                .map(([code, amt]) => `${code} ${formatCurrency(amt)}`)
+                .join(' · ')
+            )})</td>
+            <td class="mono muted">Line 12</td>
+            <td class="num muted">$0.00</td>
+            <td class="num">${cur(-computed.pteEntityTaxDeduction)}</td>
+            <td class="num strong">${cur(-computed.pteEntityTaxDeduction)}</td>
+            <td class="num muted">&mdash;</td>
+          </tr>`
+              : ''
+          }
           <tr class="grand-total-row">
             <td class="pad-l">${e(labels.ordinaryIncomeRowLabel)}</td>
             <td class="mono">${e(labels.ordinaryIncomeRef)}</td>
@@ -1330,6 +1431,8 @@ export function buildStandalonePrintHtml({
         : ''
     }
 
+    ${formsScopeSectionHtml}
+
     <footer>
       <div class="footer-top">
         <div>
@@ -1482,10 +1585,13 @@ export const CpaPrintPackageModal: React.FC<CpaPrintPackageModalProps> = ({
   const activeGuardrailCount = issues.filter(
     (item) => !guardrailAcknowledgments[item.ack_key]
   ).length;
+  const filingForms =
+    computedYears && computedYears.length > 0 ? buildFilingFormsMap(setup, computedYears) : [];
   let nextSecNum = setup.has_stock_basis !== false ? 4 : 3;
   const horizonSectionNum = horizonSummary ? nextSecNum++ : 0;
   const goalsSectionNum = meta.activeGoals.length > 0 ? nextSecNum++ : 0;
   const ackSectionNum = acknowledgedGuardrails.length > 0 ? nextSecNum++ : 0;
+  const formsSectionNum = filingForms.length > 0 ? nextSecNum++ : 0;
 
   const [printStatus, setPrintStatus] = useState<{
     type: 'opened' | 'downloaded';
@@ -1883,7 +1989,7 @@ export const CpaPrintPackageModal: React.FC<CpaPrintPackageModalProps> = ({
                     Contributions &amp; Draws tie identically
                     {pnlRecon.pteEntityTaxDeduction > 0
                       ? ` · Pre-PTE Working P&L OBI ${formatCurrency(
-                          pnlRecon.pnlObi
+                          pnlRecon.prePtePnlObi
                         )} − Entity PTE Deduction ${formatCurrency(
                           pnlRecon.pteEntityTaxDeduction
                         )} = ${formatCurrency(pnlRecon.horizonObi)} Form 1120-S K-1 OBI`
@@ -1900,10 +2006,12 @@ export const CpaPrintPackageModal: React.FC<CpaPrintPackageModalProps> = ({
                     the {pnlRecon.projectionYear} Horizon schedule (
                     {pnlRecon.pteEntityTaxDeduction > 0
                       ? `Pre-PTE OBI ${formatCurrency(
-                          pnlRecon.pnlObi
+                          pnlRecon.prePtePnlObi
                         )} − Entity PTE ${formatCurrency(
                           pnlRecon.pteEntityTaxDeduction
-                        )} vs. Horizon K-1 ${formatCurrency(pnlRecon.horizonObi)}, net delta ${
+                        )} = ${formatCurrency(pnlRecon.pnlObi)} vs. Horizon K-1 ${formatCurrency(
+                          pnlRecon.horizonObi
+                        )}, net delta ${
                           pnlRecon.obiAfterPteVariance >= 0 ? '+' : ''
                         }${formatCurrency(pnlRecon.obiAfterPteVariance)}`
                       : `K-1 OBI delta ${pnlRecon.obiVariance >= 0 ? '+' : ''}${formatCurrency(
@@ -1913,7 +2021,7 @@ export const CpaPrintPackageModal: React.FC<CpaPrintPackageModalProps> = ({
                     {formatCurrency(pnlRecon.basisVariance)}, RC {pnlRecon.rcPnlPct.toFixed(1)}% vs.{' '}
                     {pnlRecon.rcHorizonPct.toFixed(1)}%). Section {horizonSectionNum} below shows
                     the authoritative {horizonSummary?.years[0] ?? 2025}–
-                    {horizonSummary?.years[horizonSummary.years.length - 1] ?? 2030} Horizon Tax
+                    {horizonSummary?.years[horizonSummary.years.length - 1] ?? 2031} Horizon Tax
                     Plan.
                     {onSyncHorizon && (
                       <button
@@ -2076,6 +2184,31 @@ export const CpaPrintPackageModal: React.FC<CpaPrintPackageModalProps> = ({
                     </React.Fragment>
                   );
                 })}
+                {computed.pteEntityTaxDeduction > 0 && (
+                  <tr className="bg-teal-50/40 text-teal-950">
+                    <td className="py-1.5 pr-3 pl-2 font-medium">
+                      Less: Entity-Level State PTE Tax Deduction (
+                      {Object.entries(computed.pteEntityTaxByState)
+                        .filter(([, amt]) => amt > 0)
+                        .map(([code, amt]) => `${code} ${formatCurrency(amt)}`)
+                        .join(' · ')}
+                      )
+                    </td>
+                    <td className="py-1.5 px-2 text-[10px] font-mono text-teal-800">Line 12</td>
+                    <td className="py-1.5 px-2 text-right font-mono tabular-nums text-slate-400">
+                      $0.00
+                    </td>
+                    <td className="py-1.5 px-2 text-right font-mono tabular-nums">
+                      {formatCurrencyExact(-computed.pteEntityTaxDeduction)}
+                    </td>
+                    <td className="py-1.5 px-2 text-right font-mono tabular-nums font-semibold">
+                      {formatCurrencyExact(-computed.pteEntityTaxDeduction)}
+                    </td>
+                    <td className="py-1.5 pl-2 text-right font-mono tabular-nums text-slate-400">
+                      —
+                    </td>
+                  </tr>
+                )}
                 <tr className="border-t-2 border-slate-900 font-bold bg-slate-100/70">
                   <td className="py-2 pr-3 pl-2">
                     {labels.ordinaryIncomeRowLabel}
@@ -2487,7 +2620,7 @@ export const CpaPrintPackageModal: React.FC<CpaPrintPackageModalProps> = ({
               </div>
               <p className="text-[10px] text-slate-500 mt-1.5">
                 All {horizonSummary.years[0]}–{horizonSummary.years[horizonSummary.years.length - 1]}{' '}
-                figures tie directly to the 6-Year Horizon Tax Engine ($0 variance). Medicare IRMAA
+                figures tie directly to the {horizonSummary.years.length}-Year Horizon Tax Engine ($0 variance). Medicare IRMAA
                 follows the statutory 2-year lookback (e.g., 2026 MAGI sets 2028 Medicare premiums).
               </p>
             </section>
@@ -2622,6 +2755,114 @@ export const CpaPrintPackageModal: React.FC<CpaPrintPackageModalProps> = ({
                   })}
                 </tbody>
               </table>
+            </section>
+          )}
+
+          {/* Filing Scope & Preparer Responsibilities (CPA vs. Plan Administrator / Custodian) */}
+          {filingForms.length > 0 && (
+            <section>
+              {(() => {
+                const cpaFormsCount = filingForms.filter((f) => f.prepared_by_role === 'cpa').length;
+                const nonCpaForms = filingForms.filter((f) => f.prepared_by_role !== 'cpa');
+                return (
+                  <>
+                    <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-slate-300 pb-1.5 mb-2">
+                      <h2 className="text-xs font-bold tracking-wide text-slate-900">
+                        {formsSectionNum}. Filing Scope &amp; Preparer Responsibilities (
+                        {filingForms.length} Active Forms)
+                      </h2>
+                      <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                        <span className="px-2 py-0.5 rounded border border-teal-200 bg-teal-50 text-teal-900 font-semibold">
+                          CPA Prepared ({cpaFormsCount})
+                        </span>
+                        {nonCpaForms.length > 0 && (
+                          <span className="px-2 py-0.5 rounded border border-amber-300 bg-amber-50 text-amber-900 font-semibold">
+                            TPA / Plan Admin / Custodian — Not CPA Prepared ({nonCpaForms.length})
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    {nonCpaForms.length > 0 && (
+                      <div className="mb-2.5 px-3 py-2 bg-amber-50 border border-amber-300 rounded text-[11px] text-amber-950 leading-snug">
+                        <span className="font-semibold">
+                          Non-CPA Retirement Filings (Third-Party Scope):
+                        </span>{' '}
+                        {nonCpaForms
+                          .map((f) => `${f.form_code} [${f.prepared_by_label}]`)
+                          .join(' · ')}
+                        . These retirement filings are prepared or issued by the Plan Administrator,
+                        Enrolled Actuary (TPA), or Custodian —{' '}
+                        <span className="font-semibold">not prepared by the CPA</span>.
+                      </div>
+                    )}
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead>
+                        <tr className="border-b border-slate-300 text-[11px] font-semibold text-slate-600">
+                          <th className="py-1.5 pr-3">Form / Schedule</th>
+                          <th className="py-1.5 px-2">Prepared By</th>
+                          <th className="py-1.5 px-2 whitespace-nowrap">Due Date</th>
+                          <th className="py-1.5 px-2 whitespace-nowrap">Years</th>
+                          <th className="py-1.5 pl-2">CPA Scope &amp; Responsibility Note</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {filingForms.map((form) => {
+                          const isCpa = form.prepared_by_role === 'cpa';
+                          return (
+                            <tr
+                              key={`${form.jurisdiction}-${form.form_code}`}
+                              className={isCpa ? '' : 'bg-amber-50/50'}
+                            >
+                              <td className="py-2 pr-3 align-top">
+                                <div className="font-mono font-semibold text-slate-900">
+                                  {form.form_code}
+                                </div>
+                                <div className="text-[10px] text-slate-500 mt-0.5">
+                                  {form.jurisdiction} · {form.category}
+                                </div>
+                              </td>
+                              <td className="py-2 px-2 align-top">
+                                <span
+                                  className={`inline-block px-2 py-0.5 rounded text-[10px] font-semibold border ${
+                                    isCpa
+                                      ? 'bg-teal-50 text-teal-900 border-teal-200'
+                                      : 'bg-amber-50 text-amber-900 border-amber-300'
+                                  }`}
+                                >
+                                  {form.prepared_by_label}
+                                </span>
+                                {!isCpa && (
+                                  <div className="text-[10px] font-semibold text-amber-800 mt-0.5">
+                                    Not CPA Prepared
+                                  </div>
+                                )}
+                              </td>
+                              <td className="py-2 px-2 align-top font-mono text-[11px] text-slate-700 whitespace-nowrap">
+                                {form.due_date}
+                              </td>
+                              <td className="py-2 px-2 align-top font-mono text-[11px] text-slate-700 whitespace-nowrap">
+                                {form.active_years.length >= 4 &&
+                                form.active_years[form.active_years.length - 1] -
+                                  form.active_years[0] ===
+                                  form.active_years.length - 1
+                                  ? `${form.active_years[0]}–${form.active_years[form.active_years.length - 1]}`
+                                  : form.active_years.join(', ')}
+                              </td>
+                              <td
+                                className={`py-2 pl-2 align-top text-[11px] leading-snug ${
+                                  isCpa ? 'text-slate-700' : 'text-amber-950 font-medium'
+                                }`}
+                              >
+                                {form.cpa_scope_note}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </>
+                );
+              })()}
             </section>
           )}
 

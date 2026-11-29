@@ -137,7 +137,7 @@ export const SCorpView: React.FC<SCorpViewProps> = ({
 
       {!setup.has_scorp && (
         <div className="bg-white border border-slate-200 rounded-lg p-5 text-xs text-slate-600">
-          The S-Corporation module is currently disabled in Setup &amp; Profile. Enable <span className="font-mono text-slate-900">has_scorp</span> to include Form 1120-S calculations in the six-year plan.
+          The S-Corporation module is currently disabled in Setup &amp; Profile. Enable <span className="font-mono text-slate-900">has_scorp</span> to include Form 1120-S calculations in the seven-year plan.
         </div>
       )}
 
@@ -729,11 +729,11 @@ export const SCorpView: React.FC<SCorpViewProps> = ({
         </div>
       </div>
 
-      {/* 6-Year Stock Basis & Distribution Schedule */}
+      {/* 7-Year Stock Basis & Distribution Schedule */}
       <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
         <div className="px-5 py-3.5 border-b border-slate-200">
           <h2 className="text-sm font-semibold text-slate-900">
-            Six-Year S-Corp Compensation, K-1 &amp; Stock Basis Rollforward
+            Seven-Year S-Corp Compensation, K-1 &amp; Stock Basis Rollforward
           </h2>
         </div>
         <div className="overflow-x-auto">

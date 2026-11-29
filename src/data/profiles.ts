@@ -20,7 +20,11 @@ import type {
   TaxYearRecord,
 } from '../types/tax';
 import { DEFAULT_IRMAA_GROWTH_RATE } from '../engine/irmaa';
-import { createDefaultPersonProfile } from '../utils/personTax';
+import {
+  DEFAULT_SS_COLA_2027_RATE,
+  DEFAULT_SS_COLA_FORWARD_RATE,
+  createDefaultPersonProfile,
+} from '../utils/personTax';
 
 // ============================================================================
 // 1. Default Initial Profile Seed (used ONLY when initializing default baseline)
@@ -111,8 +115,9 @@ export const DEFAULT_PROFILE_SEED = {
   dbp_actuarial_baseline: {
     historical_high_3_w2: 83100,
     boy_assets_anchor: 706470,
+    eoy_assets_anchor_override: 863000,
     plan_year_anchor: 8,
-    trust_growth_rate: 0,
+    trust_growth_rate: 0.05,
     valuation_interest_rate: 0.0475,
   },
   forecast_2026_2030_inputs: {
@@ -753,6 +758,19 @@ export function buildTestPersonaPnl(projectionYear: number): PnlBalanceSheetStat
 }
 
 export function buildTestPersonaCadence(projectionYear: number): CadenceForecasterState {
+  const personaPnl = buildTestPersonaPnl(projectionYear);
+  const pnl_line_overrides: CadenceForecasterState['pnl_line_overrides'] = {};
+  for (const [key, vals] of Object.entries(personaPnl.pnl)) {
+    if (key === 'dbp_contribution' || key === 'employer_401k') {
+      if (vals.ytd > 0) {
+        pnl_line_overrides[key as PnlLineId] = { ytd: vals.ytd };
+      }
+      continue;
+    }
+    if (vals.ytd !== 0 || vals.remaining !== 0) {
+      pnl_line_overrides[key as PnlLineId] = { ytd: vals.ytd, remaining: vals.remaining };
+    }
+  }
   return {
     projection_year: projectionYear,
     source_label: 'Summit Ridge Advisory, LLC — Synthetic Ledger',
@@ -763,13 +781,13 @@ export function buildTestPersonaCadence(projectionYear: number): CadenceForecast
     payee_aliases: [],
     transactions: [],
     stream_overrides: {},
-    pnl_line_overrides: {},
-    balance_sheet: buildTestPersonaPnl(projectionYear).balance_sheet,
+    pnl_line_overrides,
+    balance_sheet: personaPnl.balance_sheet,
   };
 }
 
 export function createTestPersonaPlannerState(allScheduleItemIds: string[]): PlannerState {
-  const forecastYears = [2025, 2026, 2027, 2028, 2029, 2030];
+  const forecastYears = [2025, 2026, 2027, 2028, 2029, 2030, 2031];
   const jordanProfile = createDefaultPersonProfile('1965-03-14');
   jordanProfile.social_security = {
     receiving: true,
@@ -832,6 +850,7 @@ export function createTestPersonaPlannerState(allScheduleItemIds: string[]): Pla
     dbp_actuarial: {
       historical_high_3_w2: 0,
       boy_assets_anchor: 0,
+      eoy_assets_anchor_override: null,
       plan_year_anchor: 1,
       trust_growth_rate: 0,
       valuation_interest_rate: 0.05,
@@ -843,11 +862,12 @@ export function createTestPersonaPlannerState(allScheduleItemIds: string[]): Pla
     residency_change_active: false,
     anchor_actuals_year: 2025,
     current_tax_year: 2026,
-    forecast_length: 6,
+    forecast_length: 7,
     forecast_years: forecastYears,
     assumptions: {
       inflation_rate: 0.025,
-      ss_cola_rate: 0.026,
+      ss_cola_2027_rate: DEFAULT_SS_COLA_2027_RATE,
+      ss_cola_rate: DEFAULT_SS_COLA_FORWARD_RATE,
       medicare_inflation_rate: 0.055,
       irmaa_threshold_growth_rate: DEFAULT_IRMAA_GROWTH_RATE,
       revenue_growth_rate: 0.045,
@@ -878,7 +898,7 @@ export function createTestPersonaPlannerState(allScheduleItemIds: string[]): Pla
 // ============================================================================
 
 export function createBlankUserPlannerState(allScheduleItemIds: string[]): PlannerState {
-  const forecastYears = [2025, 2026, 2027, 2028, 2029, 2030];
+  const forecastYears = [2025, 2026, 2027, 2028, 2029, 2030, 2031];
   const emptyPerson = () => ({
     birth_date: '',
     birth_month: undefined,
@@ -928,6 +948,7 @@ export function createBlankUserPlannerState(allScheduleItemIds: string[]): Plann
     dbp_actuarial: {
       historical_high_3_w2: 0,
       boy_assets_anchor: 0,
+      eoy_assets_anchor_override: null,
       plan_year_anchor: 1,
       trust_growth_rate: 0,
       valuation_interest_rate: 0.05,
@@ -939,11 +960,12 @@ export function createBlankUserPlannerState(allScheduleItemIds: string[]): Plann
     residency_change_active: false,
     anchor_actuals_year: 2025,
     current_tax_year: 2026,
-    forecast_length: 6,
+    forecast_length: 7,
     forecast_years: forecastYears,
     assumptions: {
       inflation_rate: 0.025,
-      ss_cola_rate: 0.026,
+      ss_cola_2027_rate: DEFAULT_SS_COLA_2027_RATE,
+      ss_cola_rate: DEFAULT_SS_COLA_FORWARD_RATE,
       medicare_inflation_rate: 0.055,
       irmaa_threshold_growth_rate: DEFAULT_IRMAA_GROWTH_RATE,
       revenue_growth_rate: 0.03,

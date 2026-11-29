@@ -7,7 +7,12 @@ import type {
   StateFilingInputs,
   TaxYearRecord,
 } from '../types/tax';
-import { createDefaultPersonProfile, parseBirthDate } from '../utils/personTax';
+import {
+  DEFAULT_SS_COLA_2027_RATE,
+  DEFAULT_SS_COLA_FORWARD_RATE,
+  createDefaultPersonProfile,
+  parseBirthDate,
+} from '../utils/personTax';
 import {
   ALL_SCHEDULE_ITEM_IDS,
   sanitizeHiddenItemIds,
@@ -29,6 +34,8 @@ import {
 function round0(n: number): number {
   return Math.round(n);
 }
+
+export const DEFAULT_FORECAST_LENGTH = 7;
 
 /**
  * Generates a single forecast year derived from the prior year record
@@ -461,7 +468,8 @@ export function createInitialBaselineState(): PlannerState {
     forecast_years: [...rawSetup.forecast_years],
     assumptions: {
       inflation_rate: 0.025,
-      ss_cola_rate: 0.026,
+      ss_cola_2027_rate: DEFAULT_SS_COLA_2027_RATE,
+      ss_cola_rate: DEFAULT_SS_COLA_FORWARD_RATE,
       medicare_inflation_rate: 0.055,
       irmaa_threshold_growth_rate: DEFAULT_IRMAA_GROWTH_RATE,
       revenue_growth_rate: 0.04,
@@ -865,10 +873,36 @@ export function reconcileDerivedPlannerState(state: PlannerState): PlannerState 
     }
   }
 
+  // Step 5: Keep cadence_forecaster beginning stock basis aligned with prior year's calculated ending basis
+  let nextCadence = state.cadence_forecaster;
+  if (nextCadence) {
+    const cadProjIdx = syncedYears.findIndex((y) => y.tax_year === nextCadence!.projection_year);
+    const cadPriorEndingBasis =
+      cadProjIdx > 0 ? computedYears[cadProjIdx - 1].scorp_out.stock_basis_ending : null;
+    const prevCadBeg = nextCadence.balance_sheet?.beginning_stock_basis_override ?? null;
+    const year0Beg = syncedYears[0]?.scorp_1120s.stock_basis_beginning ?? 0;
+    const nextCadBeg =
+      cadPriorEndingBasis !== null &&
+      (prevCadBeg === null || (prevCadBeg === year0Beg && cadPriorEndingBasis !== year0Beg))
+        ? cadPriorEndingBasis
+        : prevCadBeg;
+
+    if (nextCadence.balance_sheet && nextCadBeg !== prevCadBeg) {
+      nextCadence = {
+        ...nextCadence,
+        balance_sheet: {
+          ...nextCadence.balance_sheet,
+          beginning_stock_basis_override: nextCadBeg,
+        },
+      };
+    }
+  }
+
   return {
     ...state,
     years: syncedYears,
     ...(nextPnl ? { pnl_balance_sheet: nextPnl } : {}),
+    ...(nextCadence ? { cadence_forecaster: nextCadence } : {}),
   };
 }
 
@@ -936,14 +970,15 @@ export function rollWindowForward(
   };
 
   const lastExisting = remainingForecast[remainingForecast.length - 1];
-  const newYear6Num = lastExisting.tax_year + 1;
-  const newYear6 = projectNextYear(lastExisting, newYear6Num, state.setup);
+  const newTailYearNum = lastExisting.tax_year + 1;
+  const newTailYear = projectNextYear(lastExisting, newTailYearNum, state.setup);
 
-  const nextYears = [newYear1, ...remainingForecast, newYear6];
+  const nextYears = [newYear1, ...remainingForecast, newTailYear];
   const nextSetup: SetupConfig = {
     ...state.setup,
     anchor_actuals_year: newYear1.tax_year,
     current_tax_year: newYear1.tax_year + 1,
+    forecast_length: nextYears.length,
     forecast_years: nextYears.map((y) => y.tax_year),
   };
 
@@ -954,6 +989,7 @@ export function rollWindowForward(
     schedule_view: state.schedule_view,
     planning_goals: state.planning_goals,
     guardrail_acknowledgments: state.guardrail_acknowledgments,
+    forms_checklist_acknowledgments: state.forms_checklist_acknowledgments,
   });
 }
 
@@ -1286,11 +1322,17 @@ export function normalizePlannerState(raw: PlannerState): PlannerState {
       ? raw.setup.current_tax_year
       : raw.setup.forecast_years?.[1] ?? 2026;
 
+  const ssCola2027Rate =
+    typeof raw.setup.assumptions?.ss_cola_2027_rate === 'number' &&
+    Number.isFinite(raw.setup.assumptions.ss_cola_2027_rate)
+      ? Math.max(0, raw.setup.assumptions.ss_cola_2027_rate)
+      : DEFAULT_SS_COLA_2027_RATE;
+
   const ssColaRate =
     typeof raw.setup.assumptions?.ss_cola_rate === 'number' &&
     Number.isFinite(raw.setup.assumptions.ss_cola_rate)
       ? Math.max(0, raw.setup.assumptions.ss_cola_rate)
-      : 0.026;
+      : DEFAULT_SS_COLA_FORWARD_RATE;
 
   const medicareInflationRate =
     typeof raw.setup.assumptions?.medicare_inflation_rate === 'number' &&
@@ -1314,6 +1356,7 @@ export function normalizePlannerState(raw: PlannerState): PlannerState {
     : {
         historical_high_3_w2: 0,
         boy_assets_anchor: 0,
+        eoy_assets_anchor_override: null as number | null,
         plan_year_anchor: 1,
         trust_growth_rate: 0,
         valuation_interest_rate: 0.05,
@@ -1329,6 +1372,13 @@ export function normalizePlannerState(raw: PlannerState): PlannerState {
       Number.isFinite(rawActuarial.boy_assets_anchor)
         ? Math.max(0, Math.round(rawActuarial.boy_assets_anchor))
         : fallbackActuarial.boy_assets_anchor,
+    eoy_assets_anchor_override:
+      rawActuarial?.eoy_assets_anchor_override === null
+        ? null
+        : typeof rawActuarial?.eoy_assets_anchor_override === 'number' &&
+          Number.isFinite(rawActuarial.eoy_assets_anchor_override)
+        ? Math.max(0, Math.round(rawActuarial.eoy_assets_anchor_override))
+        : fallbackActuarial.eoy_assets_anchor_override ?? null,
     plan_year_anchor:
       typeof rawActuarial?.plan_year_anchor === 'number' &&
       Number.isFinite(rawActuarial.plan_year_anchor)
@@ -1374,6 +1424,7 @@ export function normalizePlannerState(raw: PlannerState): PlannerState {
     current_tax_year: currentTaxYear,
     assumptions: {
       ...raw.setup.assumptions,
+      ss_cola_2027_rate: ssCola2027Rate,
       ss_cola_rate: ssColaRate,
       medicare_inflation_rate: medicareInflationRate,
       irmaa_threshold_growth_rate: irmaaThresholdGrowthRate,
@@ -1488,16 +1539,56 @@ export function normalizePlannerState(raw: PlannerState): PlannerState {
     }
   }
 
-  const finalSetup: SetupConfig = {
+  const setupPreExtend: SetupConfig = {
     ...normalizedSetupBase,
     state_revenue_apportionment: stateApportionmentConfig,
   };
 
+  // Seamlessly extend legacy 6-year (2025-2030) saved/imported snapshots to the 7-year rolling window
+  // (e.g. appending 2031 derived from 2030 via projectNextYear) without altering existing years.
+  const targetForecastLength = Math.max(
+    DEFAULT_FORECAST_LENGTH,
+    finalYears.length,
+    typeof raw.setup.forecast_length === 'number' && Number.isFinite(raw.setup.forecast_length)
+      ? Math.round(raw.setup.forecast_length)
+      : DEFAULT_FORECAST_LENGTH
+  );
+  if (finalYears.length > 0 && finalYears.length < targetForecastLength) {
+    const extendedYears = [...finalYears];
+    while (extendedYears.length < targetForecastLength) {
+      const prevYr = extendedYears[extendedYears.length - 1];
+      const nextYrNum = prevYr.tax_year + 1;
+      const projectedTail = projectNextYear(prevYr, nextYrNum, setupPreExtend);
+      if (
+        setupPreExtend.workspace_profile_kind === 'blank' &&
+        !setupPreExtend.primary_profile?.social_security.receiving
+      ) {
+        projectedTail.form_1040.ss_bill_mode = 'off';
+        projectedTail.form_1040.ss_debra_mode = 'off';
+      }
+      extendedYears.push(projectedTail);
+    }
+    finalYears = extendedYears;
+  }
+
+  const finalSetup: SetupConfig = {
+    ...setupPreExtend,
+    forecast_length: finalYears.length > 0 ? finalYears.length : DEFAULT_FORECAST_LENGTH,
+    forecast_years:
+      finalYears.length > 0
+        ? finalYears.map((y) => y.tax_year)
+        : setupPreExtend.forecast_years,
+  };
+
   const hiddenIds = sanitizeHiddenItemIds(raw.schedule_view?.hidden_line_item_ids);
-  const year2026 = finalYears.find((y) => y.tax_year === 2026) ?? finalYears[1];
+  const projYearRecord =
+    finalYears.find((y) => y.tax_year === finalSetup.current_tax_year) ??
+    finalYears.find((y) => y.tax_year === 2026) ??
+    finalYears[1] ??
+    finalYears[0];
   const pnlBalanceSheet = normalizePnlBalanceSheetState(
     raw.pnl_balance_sheet,
-    year2026,
+    projYearRecord,
     finalSetup
   );
   let normalizedCadence = raw.cadence_forecaster;

@@ -354,9 +354,9 @@ export const PersonProfileCard: React.FC<PersonProfileCardProps> = ({
                     <option value={70}>Age 70 (Max DRC)</option>
                   </select>
                 </div>
-                <div className="col-span-2 text-[11px] font-mono text-teal-800">
+                <div className="col-span-2 text-[11px] font-mono text-teal-800 leading-snug">
                   {suspendedYears > 0
-                    ? `FRA ${effectiveSuspendStart} (${birthMonthShort}): ${fraPreSuspMonths} mos pre-susp · Resumes ${effectiveResumeYear} (${birthMonthShort}) for ${age70ResumeMonths} mos at +${drcBoostPct}% DRC`
+                    ? `FRA ${effectiveSuspendStart} (${birthMonthShort}): ${fraPreSuspMonths} mos pre-susp · Resumes ${effectiveResumeYear} (${birthMonthShort}) for ${age70ResumeMonths} mos at +${drcBoostPct}% DRC (+2/3%/mo) + compounded annual COLAs`
                     : 'Set Suspend Start Year before Resume Age to model Delayed Retirement Credits.'}
                 </div>
               </div>

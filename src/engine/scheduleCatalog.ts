@@ -7,6 +7,11 @@ import {
   getYearTaxPayments,
 } from '../utils/taxPayments';
 import { resolveIrmaaThresholdForYear } from './irmaa';
+import { resolveStatutory401kLimits } from './taxEngine';
+import {
+  formatMarginalBracketSummary,
+  formatRothIraGuardrailSummary,
+} from '../utils/personTax';
 import { DEFAULT_PROFILE_SEED, isDefaultSeedSetup } from '../data/profiles';
 
 function formatCompactBalanceDue(amount: number): string {
@@ -15,6 +20,10 @@ function formatCompactBalanceDue(amount: number): string {
     return `(${formatCompactCurrency(Math.abs(rounded))})`;
   }
   return formatCompactCurrency(rounded);
+}
+
+function shortYr(year: number): string {
+  return `'${String(year).slice(-2)}`;
 }
 
 function getDefaultFiledRef(
@@ -86,6 +95,12 @@ export interface ScheduleCellResult {
   badge?: {
     text: string;
     tone: CellTone;
+  };
+  /** Optional second compact inline status badge stacked directly beneath `badge` (e.g., Roth IRA guardrail under IRMAA) */
+  secondaryBadge?: {
+    text: string;
+    tone: CellTone;
+    tooltip?: string;
   };
 }
 
@@ -485,26 +500,46 @@ export const MASTER_SCHEDULE_CATALOG: ScheduleLineItem[] = [
     description: 'Primary Taxpayer annual gross Social Security benefit with On / Suspended / Off toggle and inline dollar override.',
     summable: true,
     editField: 'ss_bill',
-    computeCell: (c) => {
+    computeCell: (c, _i, _all, setup) => {
       const val = c.form_1040_out.primary_ss_gross;
       const mode = c.form_1040_out.primary_ss_mode;
+      const breakdown = c.form_1040_out.primary_ss_breakdown;
       const isOverridden =
         !c.is_locked_actuals &&
         mode === 'on' &&
         typeof c.form_1040_in.ss_bill_override === 'number' &&
         Number.isFinite(c.form_1040_in.ss_bill_override);
+      const isBaseYrOverride = isOverridden && c.tax_year === setup.current_tax_year;
       const rawStatus = c.form_1040_out.primary_ss_status;
       const subLabel = isOverridden
-        ? rawStatus.includes('DRC')
+        ? isBaseYrOverride
+          ? rawStatus
+          : rawStatus.includes('DRC')
           ? rawStatus.replace(/^Override\s*/, '')
           : undefined
         : rawStatus;
+      let filedRef: string | undefined;
+      if (isBaseYrOverride && breakdown) {
+        filedRef =
+          breakdown.base_annual > 0
+            ? `${c.tax_year + 1}+ base ${formatCurrency(breakdown.base_annual)}/yr`
+            : `Set monthly $ for ${c.tax_year + 1}+`;
+      } else if (breakdown && mode === 'suspended') {
+        if (breakdown.paid_months === 0 && breakdown.annualized_with_drc > 0) {
+          filedRef = `Accr ${formatCompactCurrency(breakdown.annualized_with_drc)}/yr`;
+        } else if (breakdown.paid_months > 0 && breakdown.paid_months < 12 && breakdown.gross_paid > 0) {
+          const paidAnn = Math.round((breakdown.gross_paid * 12) / breakdown.paid_months);
+          filedRef = `Ann ${formatCompactCurrency(paidAnn)}/yr`;
+        }
+      }
       return {
         display: formatCurrency(val),
         numericValue: val,
         rawEditValue: val,
         isOverridden,
         subLabel,
+        filedRef,
+        detailTooltip: breakdown?.formula_summary,
         subTone:
           mode === 'suspended'
             ? 'accent'
@@ -532,18 +567,36 @@ export const MASTER_SCHEDULE_CATALOG: ScheduleLineItem[] = [
     computeCell: (c, _i, _all, setup) => {
       const val = c.form_1040_out.spouse_ss_gross;
       const mode = c.form_1040_out.spouse_ss_mode;
+      const breakdown = c.form_1040_out.spouse_ss_breakdown;
       const isOverridden =
         !c.is_locked_actuals &&
         setup.filing_status === 'married_filing_jointly' &&
         mode === 'on' &&
         typeof c.form_1040_in.ss_debra_override === 'number' &&
         Number.isFinite(c.form_1040_in.ss_debra_override);
+      const isBaseYrOverride = isOverridden && c.tax_year === setup.current_tax_year;
       const rawStatus = c.form_1040_out.spouse_ss_status;
       const subLabel = isOverridden
-        ? rawStatus.includes('DRC')
+        ? isBaseYrOverride
+          ? rawStatus
+          : rawStatus.includes('DRC')
           ? rawStatus.replace(/^Override\s*/, '')
           : undefined
         : rawStatus;
+      let filedRef: string | undefined;
+      if (setup.filing_status === 'married_filing_jointly' && isBaseYrOverride && breakdown) {
+        filedRef =
+          breakdown.base_annual > 0
+            ? `${c.tax_year + 1}+ base ${formatCurrency(breakdown.base_annual)}/yr`
+            : `Set monthly $ for ${c.tax_year + 1}+`;
+      } else if (setup.filing_status === 'married_filing_jointly' && breakdown && mode === 'suspended') {
+        if (breakdown.paid_months === 0 && breakdown.annualized_with_drc > 0) {
+          filedRef = `Accr ${formatCompactCurrency(breakdown.annualized_with_drc)}/yr`;
+        } else if (breakdown.paid_months > 0 && breakdown.paid_months < 12 && breakdown.gross_paid > 0) {
+          const paidAnn = Math.round((breakdown.gross_paid * 12) / breakdown.paid_months);
+          filedRef = `Ann ${formatCompactCurrency(paidAnn)}/yr`;
+        }
+      }
       return {
         display:
           setup.filing_status === 'married_filing_jointly' ? formatCurrency(val) : '—',
@@ -551,6 +604,11 @@ export const MASTER_SCHEDULE_CATALOG: ScheduleLineItem[] = [
         rawEditValue: val,
         isOverridden,
         subLabel,
+        filedRef,
+        detailTooltip:
+          setup.filing_status === 'married_filing_jointly'
+            ? breakdown?.formula_summary
+            : undefined,
         subTone:
           mode === 'suspended'
             ? 'accent'
@@ -586,15 +644,15 @@ export const MASTER_SCHEDULE_CATALOG: ScheduleLineItem[] = [
       if (!setup.has_scorp) {
         subLabel = 'S-Corp off';
       } else if (c.is_locked_actuals) {
-        subLabel = `${pctOfRev}% rev · Act`;
+        subLabel = `${pctOfRev}% · Act`;
       } else if (isOverridden) {
         subLabel = `${pctOfRev}% rev`;
       } else if (isScaled) {
-        subLabel = `${ratioPct}% rev (auto)`;
+        subLabel = `${ratioPct}% (auto)`;
       } else if (c.tax_year <= setupBaseYear) {
-        subLabel = `${pctOfRev}% rev (base)`;
+        subLabel = `${pctOfRev}% (base)`;
       } else {
-        subLabel = `${pctOfRev}% rev (fixed)`;
+        subLabel = `${pctOfRev}% (fixed)`;
       }
 
       return {
@@ -624,7 +682,7 @@ export const MASTER_SCHEDULE_CATALOG: ScheduleLineItem[] = [
           c.tax_year === 2025
             ? undefined
             : setup.has_scorp
-            ? 'Auto calc · K-1 Box 1'
+            ? 'Auto · K-1 Box 1'
             : 'S-Corp off',
         subTone: 'neutral',
         filedRef: getDefaultFiledRef(
@@ -640,7 +698,7 @@ export const MASTER_SCHEDULE_CATALOG: ScheduleLineItem[] = [
     section: 'scorp_basis',
     label: 'Member Draws',
     code: 'scorp_distributions_total',
-    description: 'Shareholder cash distributions from S-Corp (inline editable 2026–2030).',
+    description: 'Shareholder cash distributions from S-Corp (inline editable in forecast years).',
     summable: true,
     editField: 'member_draws',
     computeCell: (c, _i, _all, setup) => {
@@ -657,7 +715,7 @@ export const MASTER_SCHEDULE_CATALOG: ScheduleLineItem[] = [
     section: 'scorp_basis',
     label: 'Capital Contributions (Basis Added)',
     code: 'capital_contributions',
-    description: 'Shareholder paid-in capital increasing Form 7203 stock basis (inline editable 2026–2030).',
+    description: 'Shareholder paid-in capital increasing Form 7203 stock basis (inline editable in forecast years).',
     summable: true,
     editField: 'capital_contributions',
     computeCell: (c, _i, _all, setup) => {
@@ -821,16 +879,87 @@ export const MASTER_SCHEDULE_CATALOG: ScheduleLineItem[] = [
         !setup.has_dbp ||
         c.dbp_in.dbp_status === 'terminated' ||
         (termYear !== null && c.tax_year > termYear && c.dbp_in.dbp_status !== 'active');
+      const isJoint = setup.filing_status === 'married_filing_jointly';
+      const combinedW2 = setup.has_scorp
+        ? c.scorp_in.bill_w2_wages + (isJoint ? c.scorp_in.debra_w2_wages : 0)
+        : 0;
+      const effRate =
+        c.form_1040_out.employer_401k_effective_rate ??
+        (combinedW2 > 0 ? val / combinedW2 : 0);
+      const effPct = Math.round(effRate * 1000) / 10;
+      const uncappedTotal = c.form_1040_out.employer_401k_uncapped_total ?? val;
+      const cappedBy415c = Boolean(c.form_1040_out.employer_401k_capped_by_415c);
+      const capReason = c.form_1040_out.employer_401k_cap_reason ?? 'none';
+      const catchUpRechar = c.form_1040_out.employer_401k_catchup_recharacterized ?? 0;
+      const limit415c = c.form_1040_out.employer_401k_limit_415c ?? 72000;
+
+      if (!setup.has_401k_or_ira || !setup.has_scorp) {
+        return {
+          display: formatCurrency(val),
+          numericValue: val,
+          subLabel: 'Inactive',
+          subTone: 'neutral',
+          detailTooltip:
+            'Employer 401(k) profit sharing is inactive (requires an active S-Corp and 401(k) plan in Setup).',
+        };
+      }
+
+      if (capReason === 'detailed_input') {
+        const matchesDbpCap = !isDbpTerminatedOrInactive && Math.abs(effPct - pct) <= 0.2;
+        return {
+          display: formatCurrency(val),
+          numericValue: val,
+          subLabel: matchesDbpCap ? `${pct}% DBP cap` : `${effPct}% filed`,
+          subTone: 'neutral',
+          detailTooltip: `Employer 401(k) Profit Sharing: ${formatCurrency(val)} (${effPct}% of ${formatCurrency(combinedW2)} W-2), derived from 1120-S Line 17 total pension/profit-sharing minus Defined Benefit Plan contribution.`,
+        };
+      }
+
+      if (combinedW2 <= 0) {
+        return {
+          display: formatCurrency(val),
+          numericValue: val,
+          subLabel: isDbpTerminatedOrInactive
+            ? `${pct}% elected · $0 W-2`
+            : `${pct}% DBP cap · $0 W-2`,
+          subTone: 'neutral',
+          detailTooltip:
+            'No eligible cash W-2 wages ($0). S-Corp K-1 profit does not generate employer 401(k) profit-sharing room.',
+        };
+      }
+
+      if (cappedBy415c) {
+        const capDetail =
+          capReason === 'comp_100pct'
+            ? `IRC §415(c)(1)(B) 100%-of-W-2 annual additions cap after employee deferrals (${formatCurrency(c.form_1040_out.employee_401k_total)})`
+            : capReason === 'dollar_cap'
+            ? `IRC §415(c)(1)(A) ${formatCurrency(limit415c)}/person annual additions limit after base employee deferrals`
+            : `IRC §415(c) annual additions limits (100% of W-2 and ${formatCurrency(limit415c)}/person cap)`;
+        return {
+          display: formatCurrency(val),
+          numericValue: val,
+          subLabel: `${effPct}% eff · §415(c) cap`,
+          subTone: 'warning',
+          detailTooltip: `Elected ${pct}% of ${formatCurrency(combinedW2)} cash W-2 (${formatCurrency(uncappedTotal)}), capped at ${formatCurrency(val)} (${effPct}% effective) by the ${capDetail}.`,
+        };
+      }
+
+      const ruleNote = isDbpTerminatedOrInactive
+        ? `Post-DBP limit: up to 25% of W-2 (subject to IRC §415(c) ${formatCurrency(limit415c)}/person cap).`
+        : 'IRC §404(a)(7) combined-plan 6% cap while Defined Benefit Plan is active.';
+      const catchUpNote =
+        catchUpRechar > 0
+          ? ` Uses IRC §414(v) age 50+ catch-up recharacterization (${formatCurrency(catchUpRechar)} exempt from §415(c)) so the full ${pct}% employer contribution fits within the 100%-of-W-2 ceiling.`
+          : '';
+
       return {
         display: formatCurrency(val),
         numericValue: val,
-        subLabel:
-          !setup.has_401k_or_ira || !setup.has_scorp
-            ? 'Inactive'
-            : isDbpTerminatedOrInactive
-            ? `${pct}% elected · 25% max`
-            : `${pct}% DBP cap`,
+        subLabel: isDbpTerminatedOrInactive
+          ? `${pct}% elected · 25% max`
+          : `${pct}% DBP cap`,
         subTone: isDbpTerminatedOrInactive && pct > 6 ? 'accent' : 'neutral',
+        detailTooltip: `${pct}% of ${formatCurrency(combinedW2)} cash W-2 = ${formatCurrency(val)} · ${ruleNote}${catchUpNote}`,
       };
     },
   },
@@ -856,11 +985,25 @@ export const MASTER_SCHEDULE_CATALOG: ScheduleLineItem[] = [
             ? `${pInit} ${formatCompactCurrency(b)} · ${sInit} ${formatCompactCurrency(d)}`
             : `${pInit} ${formatCompactCurrency(b)}`;
       }
+      const inflationRate = setup.assumptions.inflation_rate ?? 0.025;
+      const pLim = resolveStatutory401kLimits(c.tax_year, c.primary_age, inflationRate);
+      const isMfj = setup.filing_status === 'married_filing_jointly';
+      const sLim = isMfj
+        ? resolveStatutory401kLimits(c.tax_year, c.spouse_age, inflationRate)
+        : null;
+      const detailTooltip = !setup.has_401k_or_ira
+        ? '401(k) / Qualified Plan module is inactive in Setup.'
+        : sLim
+        ? pLim.employeeTotalLimit === sLim.employeeTotalLimit
+          ? `${c.tax_year} IRS §402(g) limit: ${formatCurrency(pLim.base402g)} base + ${formatCurrency(pLim.applicableCatchUp)} catch-up = ${formatCurrency(pLim.employeeTotalLimit)}/ea (${formatCurrency(pLim.employeeTotalLimit + sLim.employeeTotalLimit)} combined)`
+          : `${c.tax_year} IRS §402(g) limits: Primary ${formatCurrency(pLim.employeeTotalLimit)} (${formatCurrency(pLim.base402g)} + ${formatCurrency(pLim.applicableCatchUp)}) · Spouse ${formatCurrency(sLim.employeeTotalLimit)} (${formatCurrency(sLim.base402g)} + ${formatCurrency(sLim.applicableCatchUp)})`
+        : `${c.tax_year} IRS §402(g) limit: ${formatCurrency(pLim.base402g)} base + ${formatCurrency(pLim.applicableCatchUp)} catch-up = ${formatCurrency(pLim.employeeTotalLimit)}`;
       return {
         display: formatCurrency(total),
         numericValue: total,
         subLabel,
         subTone: total > 0 ? 'accent' : 'neutral',
+        detailTooltip,
       };
     },
   },
@@ -889,12 +1032,12 @@ export const MASTER_SCHEDULE_CATALOG: ScheduleLineItem[] = [
 
       let subLabel: string | undefined;
       if (c.is_locked_actuals) {
-        subLabel = `${c.tax_year} Actuals`;
+        subLabel = `${shortYr(c.tax_year)} Actuals`;
       } else if (isOverridden) {
         subLabel = undefined;
       } else if (setupMedCombined > 0) {
         if (c.tax_year <= setupBaseYear) {
-          subLabel = hasIrmaa ? `${setupBaseYear} + IRMAA` : `${setupBaseYear} Exact`;
+          subLabel = hasIrmaa ? `${shortYr(setupBaseYear)} + IRMAA` : `${shortYr(setupBaseYear)} Exact`;
         } else {
           subLabel = hasIrmaa ? `+${medPct}% + IRMAA` : `+${medPct}%/yr`;
         }
@@ -955,7 +1098,7 @@ export const MASTER_SCHEDULE_CATALOG: ScheduleLineItem[] = [
         return {
           display: '$0',
           numericValue: 0,
-          subLabel: 'Sunset after 2028',
+          subLabel: "Sunset > '28",
           subTone: 'neutral',
         };
       }
@@ -966,10 +1109,10 @@ export const MASTER_SCHEDULE_CATALOG: ScheduleLineItem[] = [
       let subTone: CellTone = 'neutral';
       if (max > 0) {
         if (lost > 0) {
-          subLabel = `${formatCurrency(lost)} lost to MAGI`;
+          subLabel = `-${formatCompactCurrency(lost)} MAGI`;
           subTone = 'warning';
         } else {
-          subLabel = 'Full deduction allowed';
+          subLabel = 'Full allowed';
           subTone = 'positive';
         }
       }
@@ -1049,11 +1192,15 @@ export const MASTER_SCHEDULE_CATALOG: ScheduleLineItem[] = [
     editField: 'irmaa_threshold',
     computeCell: (c, _i, _all, setup) => {
       const resolved = resolveIrmaaThresholdForYear(c.tax_year, setup);
-      const shortLookback = String(resolved.lookbackMagiYear).slice(-2);
-      const lookbackNote = `${resolved.coverageYear} Cov · Tests '${shortLookback} MAGI`;
+      const lookbackNote = `${shortYr(resolved.coverageYear)} Cov · Tests ${shortYr(resolved.lookbackMagiYear)} MAGI`;
+      const pctLabel = Number((resolved.growthRate * 100).toFixed(1));
       const formulaHint = resolved.isOverridden
-        ? `Formula: ${formatCompactCurrency(resolved.formulaThreshold)}`
-        : resolved.sourceLabel;
+        ? `Form: ${formatCompactCurrency(resolved.formulaThreshold)}`
+        : resolved.coverageYear <= 2025
+        ? "'25 Base"
+        : resolved.coverageYear === 2026
+        ? "'26 Base"
+        : `+${pctLabel}%/yr`;
 
       return {
         display: formatCurrency(resolved.effectiveThreshold),
@@ -1090,9 +1237,9 @@ export const MASTER_SCHEDULE_CATALOG: ScheduleLineItem[] = [
       const approachingFutureCliff =
         !currentExceedsFuture && futureHeadroom >= 0 && futureHeadroom <= 10000;
 
-      const shortYear = String(c.tax_year).slice(-2);
-      const shortLookback = String(lookbackYear).slice(-2);
-      const shortFutureCov = String(futureCovYear).slice(-2);
+      const shortYear = shortYr(c.tax_year);
+      const shortLookback = shortYr(lookbackYear);
+      const shortFutureCov = shortYr(futureCovYear);
 
       let badge: ScheduleCellResult['badge'];
       let subLabel: string | undefined;
@@ -1104,43 +1251,60 @@ export const MASTER_SCHEDULE_CATALOG: ScheduleLineItem[] = [
             text: `IRMAA +${formatCompactCurrency(surcharge)}`,
             tone: 'danger',
           };
-          subLabel = `'${shortYear} Cov ('${shortLookback} MAGI)`;
+          subLabel = `${shortYear} Cov (${shortLookback} MAGI)`;
           subTone = 'danger';
         } else if (lookbackExceeds) {
           badge = {
-            text: `${c.tax_year} IRMAA >${formatCompactCurrency(covThreshold)}`,
+            text: `${shortYear} IRMAA >${formatCompactCurrency(covThreshold)}`,
             tone: 'warning',
           };
-          subLabel = `'${shortLookback} MAGI > '${shortYear} Cov`;
+          subLabel = `${shortLookback} MAGI > ${shortYear} Cov`;
           subTone = 'warning';
         } else if (currentExceedsFuture) {
           badge = {
-            text: `${futureCovYear} Cliff >${formatCompactCurrency(futureThreshold)}`,
+            text: `${shortFutureCov} Cliff >${formatCompactCurrency(futureThreshold)}`,
             tone: 'warning',
           };
-          subLabel = `'${shortYear} MAGI → '${shortFutureCov} Cov`;
+          subLabel = `${shortYear} MAGI → ${shortFutureCov} Cov`;
           subTone = 'warning';
         } else if (approachingFutureCliff) {
           badge = {
-            text: `Near IRMAA (${formatCompactCurrency(futureHeadroom)})`,
+            text: `Near ${shortFutureCov} (${formatCompactCurrency(futureHeadroom)})`,
             tone: 'warning',
           };
-          subLabel = `≤${formatCompactCurrency(futureThreshold)} ('${shortFutureCov} Cov)`;
+          subLabel = `≤${formatCompactCurrency(futureThreshold)} (${shortFutureCov} Cov)`;
           subTone = 'warning';
         } else {
           badge = {
-            text: 'IRMAA: Shielded',
+            text: 'IRMAA Shielded',
             tone: 'positive',
           };
-          subLabel = `≤${formatCompactCurrency(futureThreshold)} ('${shortFutureCov} Cov)`;
+          subLabel = `≤${formatCompactCurrency(futureThreshold)} (${shortFutureCov} Cov)`;
           subTone = 'neutral';
         }
+      }
+
+      let secondaryBadge: ScheduleCellResult['secondaryBadge'];
+      if (setup.has_401k_or_ira) {
+        const rothSummary = formatRothIraGuardrailSummary(
+          c.tax_year,
+          setup.filing_status,
+          c.form_1040_out,
+          c.form_1040_in.tax_exempt_interest || 0,
+          setup.has_scorp
+        );
+        secondaryBadge = {
+          text: rothSummary.badgeText,
+          tone: rothSummary.badgeTone,
+          tooltip: rothSummary.detailTooltip,
+        };
       }
 
       return {
         display: formatCurrency(agi),
         numericValue: agi,
         badge,
+        secondaryBadge,
         subLabel,
         subTone,
         filedRefTooltip: getDefaultFiledRef(
@@ -1156,28 +1320,24 @@ export const MASTER_SCHEDULE_CATALOG: ScheduleLineItem[] = [
     section: 'personal_taxable',
     label: 'Taxable Income (Line 15)',
     code: 'taxable_income',
-    description: 'Form 1040 Line 15 taxable income with inline marginal bracket headroom indicator.',
+    description:
+      'Form 1040 Line 15 taxable income with active marginal ordinary federal bracket and dollar slice inside that bracket.',
     bold: true,
     summable: true,
     computeCell: (c, _i, _all, setup) => {
-      const headroom = c.form_1040_out.next_bracket_headroom;
-      const nextRate = c.form_1040_out.next_bracket_rate;
-      let badge: ScheduleCellResult['badge'];
-      if (headroom !== null && nextRate !== null) {
-        badge = {
-          text: `${formatCompactCurrency(headroom)} to ${nextRate}%`,
-          tone: headroom < 15000 ? 'warning' : 'neutral',
-        };
-      } else {
-        badge = {
-          text: 'Top 37% bracket',
-          tone: 'warning',
-        };
-      }
+      const bracketSummary = formatMarginalBracketSummary(
+        c.tax_year,
+        setup.filing_status,
+        c.form_1040_out
+      );
       return {
         display: formatCurrency(c.form_1040_out.taxable_income),
         numericValue: c.form_1040_out.taxable_income,
-        badge,
+        badge: {
+          text: bracketSummary.badgeText,
+          tone: bracketSummary.badgeTone,
+        },
+        detailTooltip: bracketSummary.detailTooltip,
         filedRefTooltip: getDefaultFiledRef(
           c.tax_year,
           setup,
@@ -1406,7 +1566,7 @@ export const MASTER_SCHEDULE_CATALOG: ScheduleLineItem[] = [
         subLabel = 'Paid in full';
         subTone = 'positive';
       } else if (hasStateActivity) {
-        subLabel = `Fed ${formatCompactBalanceDue(b.federalNetDue)} · State ${formatCompactBalanceDue(b.stateNetDue)}`;
+        subLabel = `Fed ${formatCompactBalanceDue(b.federalNetDue)} · St ${formatCompactBalanceDue(b.stateNetDue)}`;
         subTone = b.combinedPaid > 0 ? 'neutral' : 'neutral';
       } else if (b.combinedPaid > 0 && b.combinedNetDue > 0) {
         subLabel = 'Balance due';
@@ -1584,9 +1744,9 @@ export const MASTER_SCHEDULE_CATALOG: ScheduleLineItem[] = [
       if (p.federalTotal > 0) {
         subLabel = `W/H ${formatCompactCurrency(p.federalWithholding)} · Est ${formatCompactCurrency(p.federalEstimates)}`;
       } else if (c.is_locked_actuals) {
-        subLabel = `${c.tax_year} Actuals`;
+        subLabel = `${shortYr(c.tax_year)} Actuals`;
       } else {
-        subLabel = 'Withholding & 1040-ES';
+        subLabel = 'W/H & 1040-ES';
       }
       return {
         display: formatCurrency(p.federalTotal),
@@ -1654,13 +1814,13 @@ export const MASTER_SCHEDULE_CATALOG: ScheduleLineItem[] = [
       if (p.stateTotal > 0 && p.primaryStateCode && p.secondaryStateCode && hasSecondaryState) {
         subLabel = `${p.primaryStateCode} ${formatCompactCurrency(p.primaryStatePaid)} · ${p.secondaryStateCode} ${formatCompactCurrency(p.secondaryStatePaid)}`;
       } else if (c.is_locked_actuals) {
-        subLabel = `${c.tax_year} Actuals`;
+        subLabel = `${shortYr(c.tax_year)} Actuals`;
       } else if (hasPrimaryState && hasSecondaryState) {
         subLabel = `${primaryStateCode} & ${secondaryStateCode} W/H & Est`;
       } else if (hasPrimaryState) {
-        subLabel = `${primaryStateCode} Withholding & Est`;
+        subLabel = `${primaryStateCode} W/H & Est`;
       } else {
-        subLabel = 'State Withholding & Est';
+        subLabel = 'State W/H & Est';
       }
       return {
         display: formatCurrency(p.stateTotal),
