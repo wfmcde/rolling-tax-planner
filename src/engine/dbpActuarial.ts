@@ -693,6 +693,7 @@ export function applyTargetYr10ExitPreset(
         dbp_and_retirement: {
           ...yr.dbp_and_retirement,
           rollover_amount: exitRow.eoyAssets,
+          rollover_amount_override: false,
         },
       };
     }
@@ -770,6 +771,7 @@ export function applyMaxOut404Preset(
         dbp_and_retirement: {
           ...yr.dbp_and_retirement,
           rollover_amount: r?.eoyAssets ?? 0,
+          rollover_amount_override: false,
         },
       };
     }

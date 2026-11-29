@@ -86,6 +86,7 @@ interface YearInputColumn {
   fedWithholding: number;
   fedEstimates: number;
   caResidencyFactor: number;
+  caResidentOverlapRatio: number;
   caWithholdingEst: number;
   azWithholdingEst: number;
 }
@@ -100,6 +101,8 @@ interface YearTaxTableParams {
   seniorPhaseoutThreshold: number;
   seniorPhaseoutRate: number;
   qbiRate: number;
+  qbiThresholdStart: number;
+  qbiPhaseoutRange: number;
   ltcg0Ceiling: number;
   ltcg15Ceiling: number;
   niitThreshold: number;
@@ -180,6 +183,7 @@ interface EvaluatedYear {
   totalIncome: number;
   sch1Adj: number;
   agi: number;
+  magi: number;
   stdOrItemized: number;
   seniorMax: number;
   seniorExcess: number;
@@ -205,6 +209,7 @@ interface EvaluatedYear {
   totalFedTax: number;
   fedPayments: number;
   fedBalDue: number;
+  azStateAgi: number;
   azRatio: number;
   azProratedStdDed: number;
   azTaxable: number;
@@ -341,8 +346,7 @@ function getTaxTableParams(
   const isHoh = filingStatus === 'head_of_household';
   const yrsFrom2025 = Math.max(0, year - 2025);
   const factor = Math.pow(1 + (Number.isFinite(inflationRate) ? inflationRate : 0.025), yrsFrom2025);
-  const idx = (base: number, step = 50): number =>
-    yrsFrom2025 === 0 ? base : Math.round((base * factor) / step) * step;
+  const idx = (base: number): number => (yrsFrom2025 === 0 ? base : Math.round(base * factor));
 
   // Exact Federal ordinary brackets (2025 filed anchor, 2026 & 2027 statutory, 2028+ COLA-indexed)
   const resolvedFedBrackets = resolveFederalBracketsForYear(year, filingStatus, inflationRate);
@@ -354,12 +358,14 @@ function getTaxTableParams(
   const fedStdBase = isMfj ? 31500 : isHoh ? 23625 : 15750;
   const fedSeniorAddonBase = isMfj ? 1600 : 2000;
   const ltcg0Base = isMfj ? 96700 : isHoh ? 64750 : 48350;
-  const ltcg15Base = isMfj ? 600050 : isHoh ? 566700 : 533400;
+  const ltcg15Base = isMfj ? 600050 : isHoh ? 566700 : filingStatus === 'married_filing_separately' ? 300000 : 533400;
+  const qbiThresholdStartBase = isMfj ? 394600 : 197300;
+  const qbiPhaseoutRangeBase = isMfj ? 100000 : 50000;
   const niitThreshold = isMfj ? 250000 : filingStatus === 'married_filing_separately' ? 125000 : 200000;
 
-  // 2025 statutory CA brackets
+  // 2025 statutory CA brackets (aligned with STATE_TAX_RULES.CA)
   const caBase2025 = isMfj
-    ? [0, 22158, 52528, 82904, 115084, 145448, 742954, 891542, 1485906]
+    ? [0, 22158, 52528, 82904, 115084, 145448, 742958, 891542, 1485906]
     : isHoh
     ? [0, 22173, 52530, 67716, 83805, 98990, 505208, 606251, 1010417]
     : [0, 11079, 26264, 41452, 57542, 72724, 371477, 445771, 742953];
@@ -371,29 +377,31 @@ function getTaxTableParams(
     year,
     fedBrackets: fedBracketFloors,
     fedRates: resolvedFedBrackets.map((b) => b.rate),
-    fedStdDed: idx(fedStdBase, 50),
-    fedSeniorAddon: idx(fedSeniorAddonBase, 50),
+    fedStdDed: idx(fedStdBase),
+    fedSeniorAddon: idx(fedSeniorAddonBase),
     seniorDedMax: year <= 2028 ? 6000 : 0,
     seniorPhaseoutThreshold: isMfj ? 150000 : 75000,
     seniorPhaseoutRate: 0.06,
     qbiRate: 0.2,
-    ltcg0Ceiling: idx(ltcg0Base, 50),
-    ltcg15Ceiling: idx(ltcg15Base, 50),
+    qbiThresholdStart: idx(qbiThresholdStartBase),
+    qbiPhaseoutRange: idx(qbiPhaseoutRangeBase),
+    ltcg0Ceiling: idx(ltcg0Base),
+    ltcg15Ceiling: idx(ltcg15Base),
     niitThreshold,
     niitRate: 0.038,
     azFlatRate: 0.025,
-    azStdDed: idx(azStdBase, 50),
+    azStdDed: idx(azStdBase),
     azPteRate: 0.0298,
     az120sMinTax: 50,
     ca100sRate: 0.015,
     ca100sMinTax: 800,
     caPteRate: 0.093,
-    caStdDed: idx(caStdBase, 10),
-    caExemptionCredit: idx(153, 1),
+    caStdDed: idx(caStdBase),
+    caExemptionCredit: idx(153),
     caBaseExemptionCount: isMfj ? 2 : 1,
     caMentalHealthThreshold: 1000000,
     caMentalHealthRate: 0.01,
-    caBrackets: caBase2025.map((b) => (b === 0 ? 0 : idx(b, 10))),
+    caBrackets: caBase2025.map((b) => (b === 0 ? 0 : idx(b))),
     caRates: [0.01, 0.02, 0.04, 0.06, 0.08, 0.093, 0.103, 0.113, 0.123],
   };
 }
@@ -470,6 +478,7 @@ function extractYearInputs(
       fedWithholding: f.fed_withholding,
       fedEstimates: f.fed_estimates,
       caResidencyFactor: f.ca_residency_factor,
+      caResidentOverlapRatio: 1.0,
       caWithholdingEst: f.ca_withholding_est,
       azWithholdingEst: f.az_withholding_est,
     };
@@ -546,7 +555,10 @@ function extractYearInputs(
   }
 
   const payrollTaxes = setup.has_scorp ? r0(scOut.employer_payroll_taxes) : 0;
-  const dbpContribution = setup.has_scorp && setup.has_dbp ? r0(dbpIn.dbp_actual_contribution) : 0;
+  const dbpContribution =
+    setup.has_scorp && setup.has_dbp && dbpIn.dbp_status !== 'terminated'
+      ? r0(dbpIn.dbp_actual_contribution)
+      : 0;
   const er401kMatch = setup.has_scorp ? r0(f1040Out.employer_401k_total) : 0;
   const sehiMedicare = setup.has_scorp ? r0(f1040Out.sehi_medicare_premiums_effective) : 0;
   const nondeductibleMeals = setup.has_scorp ? r0(scIn.schedule_k_nondeductible_expenses ?? 0) : 0;
@@ -558,9 +570,9 @@ function extractYearInputs(
   const caPteActive: 0 | 1 = pteAllowed && caFiling?.state_pte_elected ? 1 : 0;
   const azPteActive: 0 | 1 = pteAllowed && azFiling?.state_pte_elected ? 1 : 0;
 
-  // Default 2026 overrides (strictly isolated to DEFAULT_PROFILE_SEED)
+  // Keep CA adjustments driven strictly from live app state (zero unmodeled Excel-only depreciation drift)
   const isDefault2026 = isDefault && rec.tax_year === 2026;
-  const caDeprAdj = isDefault2026 ? seed.projected_2026_overrides.ca_depr_disposal_adj : 0;
+  const caDeprAdj = 0;
   const caConformityAdj = r0(caFiling?.state_conformity_adjustment ?? 0);
 
   // Balance Sheet & Basis
@@ -607,9 +619,18 @@ function extractYearInputs(
   const caResidencyFactor = caFiling
     ? caFiling.residency_status === 'resident'
       ? 1
+      : caFiling.state_alloc_ratio !== undefined
+      ? caFiling.state_alloc_ratio
       : caFiling.residency_status === 'part_year_resident'
       ? caFiling.residency_day_or_income_ratio
       : caFiling.state_apportionment_factor
+    : 0;
+  const caResidentOverlapRatio = caFiling
+    ? caFiling.residency_status === 'resident'
+      ? 1
+      : caFiling.residency_status === 'part_year_resident'
+      ? Math.min(1, Math.max(0, caFiling.residency_day_or_income_ratio))
+      : 0
     : 0;
 
   // Stop stale 2025 one-time 1099-R carryover ($12,935 IRA / $250 pension) into 2026+:
@@ -681,7 +702,9 @@ function extractYearInputs(
     distributions: setup.has_scorp ? r0(scIn.scorp_distributions_total) : 0,
     primaryBegStockBasis,
     spouseBegStockBasis,
-    caBegStockBasis: primaryBegStockBasis + spouseBegStockBasis,
+    caBegStockBasis: prevComp
+      ? r0(prevComp.scorp_out.state_stock_basis_ending ?? prevComp.scorp_out.stock_basis_ending)
+      : primaryBegStockBasis + spouseBegStockBasis,
     ca100sEstPaid,
     primaryEe401k,
     spouseEe401k,
@@ -701,6 +724,7 @@ function extractYearInputs(
     fedWithholding,
     fedEstimates,
     caResidencyFactor,
+    caResidentOverlapRatio,
     caWithholdingEst,
     azWithholdingEst,
   };
@@ -737,8 +761,8 @@ function evaluateYear(inp: YearInputColumn, tbl: YearTaxTableParams): EvaluatedY
   const prePteObi = grossReceipts - prePteDed;
   const caSalesRatio = grossReceipts > 0 ? inp.caRevenue / grossReceipts : 0;
   const azSalesRatio = grossReceipts > 0 ? inp.azRevenue / grossReceipts : 0;
-  // Arizona standard double-weighted sales formula assuming 100% AZ payroll factor: (1 + 2 * AZ_Sales_Ratio) / 3
-  const azApportionmentFactor = (1 + 2 * azSalesRatio) / 3;
+  // Single sales factor apportionment aligned with taxEngine.ts & computeScorpEntityPteTax
+  const azApportionmentFactor = azSalesRatio;
   const caPteAmt = inp.caPteActive === 1 ? r0(Math.max(0, prePteObi * caSalesRatio) * tbl.caPteRate) : 0;
   const azPteAmt = inp.azPteActive === 1 ? r0(Math.max(0, prePteObi * azApportionmentFactor) * tbl.azPteRate) : 0;
   const line12Taxes = inp.payrollTaxes + inp.caEntityStateTax + caPteAmt + azPteAmt;
@@ -783,7 +807,8 @@ function evaluateYear(inp: YearInputColumn, tbl: YearTaxTableParams): EvaluatedY
   const combExcessGain = pExcessGain + sExcessGain;
 
   // AZ 120S & CA 100S
-  const azApportionedIncome = r0(obi * azApportionmentFactor);
+  const totalPteAddback = caPteAmt + azPteAmt;
+  const azApportionedIncome = r0(Math.max(0, obi + totalPteAddback) * azApportionmentFactor);
   const az120sMin = inp.azRevenue > 0 ? tbl.az120sMinTax : 0;
   const az120sTotal = az120sMin + azPteAmt;
 
@@ -813,15 +838,18 @@ function evaluateYear(inp: YearInputColumn, tbl: YearTaxTableParams): EvaluatedY
     inp.ssTaxable +
     schD +
     obi;
-  const sch1Adj = inp.otherSch1Adj + inp.sehiMedicare;
+  // IRC §162(l)(5) / Form 7206: >2% S-Corp shareholder SEHI deduction capped by W-2 Box 5 Medicare wages
+  const sehiDeductible = Math.min(inp.sehiMedicare, Math.max(0, inp.officerW2 + inp.staffW2));
+  const sch1Adj = inp.otherSch1Adj + sehiDeductible;
   const agi = totalIncome - sch1Adj;
+  const magi = agi + inp.taxExemptInterest;
 
   const stdOrItemized = Math.max(
     tbl.fedStdDed + inp.seniors65PlusCount * tbl.fedSeniorAddon,
     inp.itemizedDeductions
   );
   const seniorMax = inp.seniors65PlusCount * tbl.seniorDedMax;
-  const seniorExcess = Math.max(0, agi - tbl.seniorPhaseoutThreshold);
+  const seniorExcess = Math.max(0, magi - tbl.seniorPhaseoutThreshold);
   const seniorReduction =
     inp.seniors65PlusCount * Math.min(tbl.seniorDedMax, r0(seniorExcess * tbl.seniorPhaseoutRate));
   const seniorAllowed = Math.max(0, seniorMax - seniorReduction);
@@ -831,7 +859,14 @@ function evaluateYear(inp: YearInputColumn, tbl: YearTaxTableParams): EvaluatedY
   const tiBeforeQbi = Math.max(0, agi - stdOrItemized - seniorAllowed);
   const netCapGain = inp.qualifiedDividends + Math.max(0, schD);
   const qbiCap20 = r0(Math.max(0, tiBeforeQbi - netCapGain) * tbl.qbiRate);
-  const qbiAllowed = Math.min(qbi20, qbiCap20);
+  // IRC §199A(b)(2) W-2 wage phase-in limitation above statutory taxable income threshold
+  const qbiW2Limit = r0((inp.officerW2 + inp.staffW2 + inp.sehiMedicare) * 0.5);
+  const qbiPhaseFraction =
+    tiBeforeQbi <= tbl.qbiThresholdStart || tbl.qbiPhaseoutRange <= 0
+      ? 0
+      : Math.min(1, (tiBeforeQbi - tbl.qbiThresholdStart) / tbl.qbiPhaseoutRange);
+  const qbiAfterW2 = Math.max(0, qbi20 - qbiPhaseFraction * Math.max(0, qbi20 - qbiW2Limit));
+  const qbiAllowed = r0(Math.min(qbiAfterW2, qbiCap20));
 
   const taxableIncome = Math.max(0, agi - stdOrItemized - seniorAllowed - qbiAllowed);
   const prefIncome = Math.min(taxableIncome, netCapGain);
@@ -850,15 +885,15 @@ function evaluateYear(inp: YearInputColumn, tbl: YearTaxTableParams): EvaluatedY
   const prefTax = r0(pref15 * 0.15 + pref20 * 0.2);
   const line16Tax = ordTax + prefTax;
   const niit = r0(
-    Math.max(0, Math.min(line2bInt + inp.ordinaryDividends + Math.max(0, schD), agi - tbl.niitThreshold)) *
+    Math.max(0, Math.min(line2bInt + inp.ordinaryDividends + Math.max(0, schD), magi - tbl.niitThreshold)) *
       tbl.niitRate
   );
   const totalFedTax = line16Tax + niit;
   const fedPayments = inp.fedWithholding + inp.fedEstimates;
   const fedBalDue = totalFedTax - fedPayments;
 
-  // CA 540 / 540NR (evaluated before AZ Form 309 reverse credit)
-  const caAdd = Math.max(0, inp.caConformityAdj) + Math.max(0, caK1Adj);
+  // CA 540 / 540NR (evaluated before AZ Form 309 reverse credit; adds back federal PTE deductions)
+  const caAdd = Math.max(0, inp.caConformityAdj) + Math.max(0, caK1Adj) + totalPteAddback;
   const caOtherSub = Math.abs(Math.min(0, inp.caConformityAdj)) + Math.abs(Math.min(0, caK1Adj));
   const caSchCaB = caOtherSub + inp.ssTaxable;
   const caAgi = Math.max(0, agi + caAdd - caSchCaB);
@@ -874,14 +909,22 @@ function evaluateYear(inp: YearInputColumn, tbl: YearTaxTableParams): EvaluatedY
   const caBalDue = caNetTax - inp.caWithholdingEst;
   const caPteCarryforward = inp.caPteActive === 1 ? Math.max(0, caPteCredit - caTaxBeforePte) : 0;
 
-  // AZ 140NR
-  const azRatio = agi > 0 ? Math.min(1, Math.max(0, azApportionedIncome / agi)) : 0;
+  // AZ 140NR (uses Federal AGI + State PTE add-back; Form 309 reverse credit applies ONLY for CA residency overlap)
+  const azStateAgi = agi + totalPteAddback;
+  const azRatio = azStateAgi > 0 ? Math.min(1, Math.max(0, azApportionedIncome / azStateAgi)) : 0;
   const azProratedStdDed = r0(tbl.azStdDed * azRatio);
   const azTaxable = Math.max(0, azApportionedIncome - azProratedStdDed);
   const azGrossTax = r0(azTaxable * tbl.azFlatRate);
+  const caAllocatedIncome = caAgi * inp.caResidencyFactor;
   const azForm309Credit =
-    inp.caResidencyFactor > 0 && caTaxBeforePte > 0
-      ? Math.min(azGrossTax, r0(caTaxBeforePte * azRatio))
+    inp.caResidentOverlapRatio > 0 && caTaxBeforePte > 0 && caAllocatedIncome > 0
+      ? Math.min(
+          r0(azGrossTax * inp.caResidentOverlapRatio),
+          r0(
+            caTaxBeforePte *
+              Math.min(1, r0(azApportionedIncome * inp.caResidentOverlapRatio) / caAllocatedIncome)
+          )
+        )
       : 0;
   const azPteCredit = inp.azPteActive === 1 ? azPteAmt : 0;
   const azNetTax = Math.max(0, azGrossTax - azForm309Credit - azPteCredit);
@@ -947,6 +990,7 @@ function evaluateYear(inp: YearInputColumn, tbl: YearTaxTableParams): EvaluatedY
     totalIncome,
     sch1Adj,
     agi,
+    magi,
     stdOrItemized,
     seniorMax,
     seniorExcess,
@@ -972,6 +1016,7 @@ function evaluateYear(inp: YearInputColumn, tbl: YearTaxTableParams): EvaluatedY
     totalFedTax,
     fedPayments,
     fedBalDue,
+    azStateAgi,
     azRatio,
     azProratedStdDed,
     azTaxable,
@@ -1412,6 +1457,30 @@ export async function buildShadowTaxReturnWorkbook(
     }
   });
 
+  styleSectionRow(wsTables, 48, 5, 'IRC §199A QBI W-2 WAGE PHASE-IN THRESHOLDS (FORM 8995-A)');
+  const qbiThreshParams: Array<[number, string, string, number, number, string, string]> = [
+    [49, 'QBI-T1', 'QBI Taxable Income Threshold Start', baseTbl.qbiThresholdStart, projTbl.qbiThresholdStart, FMT.currency, 'IRC §199A(e)'],
+    [50, 'QBI-T2', 'QBI W-2 Wage Limitation Phase-in Range', baseTbl.qbiPhaseoutRange, projTbl.qbiPhaseoutRange, FMT.currency, 'Phase-in'],
+  ];
+  qbiThreshParams.forEach(([r, code, lbl, v1, v2, fmt, unit], idx) => {
+    const row = wsTables.getRow(r);
+    row.height = 19;
+    row.getCell(1).value = code;
+    row.getCell(2).value = lbl;
+    row.getCell(3).value = v1;
+    row.getCell(4).value = v2;
+    row.getCell(5).value = unit;
+    row.getCell(3).numFmt = fmt;
+    row.getCell(4).numFmt = fmt;
+    row.getCell(1).alignment = { horizontal: 'center', vertical: 'middle' };
+    row.getCell(3).alignment = { horizontal: 'right', vertical: 'middle' };
+    row.getCell(4).alignment = { horizontal: 'right', vertical: 'middle' };
+    for (let c = 1; c <= 5; c++) {
+      row.getCell(c).font = { name: FONT_NAME, size: 9.5, color: { argb: c === 5 ? COLORS.mutedText : COLORS.sectionText } };
+      if (idx % 2 === 1) row.getCell(c).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: COLORS.zebraBg } };
+    }
+  });
+
   // =========================================================================
   // TAB 2: Inputs (EXACT Row 64 = Taxable Social Security Benefits)
   // =========================================================================
@@ -1511,6 +1580,7 @@ export async function buildShadowTaxReturnWorkbook(
   setDataRow(wsInputs, 67, 'D18', 'CA Residency / Part-Year Factor (100% = Full-Year)', baseInp.caResidencyFactor, projInp.caResidencyFactor, '%', 'Applied to CA 540 / 540NR tax calculation', { inputCols: true, numFmt: FMT.percent1, zebra: true });
   setDataRow(wsInputs, 68, 'D19', 'CA Personal Tax Withholding & Estimated Payments', baseInp.caWithholdingEst, projInp.caWithholdingEst, '$', 'Applied on CA Form 540 / 540NR', { inputCols: true });
   setDataRow(wsInputs, 69, 'D20', 'AZ Personal Tax Withholding & Estimated Payments', baseInp.azWithholdingEst, projInp.azWithholdingEst, '$', 'Applied on AZ Form 140NR', { inputCols: true, zebra: true });
+  setDataRow(wsInputs, 70, 'D21', 'CA Resident Overlap Ratio (AZ Form 309 Eligibility)', baseInp.caResidentOverlapRatio, projInp.caResidentOverlapRatio, '%', '100% CA res, day-ratio part-yr, 0% non-res (WA)', { inputCols: true, numFmt: FMT.percent1 });
 
   styleSectionRow(wsInputs, 71, 6, `SECTION E — ${projYear} CPA DRAFT VERIFICATION INPUTS (LEAVE BLANK UNTIL CPA DRAFT RECEIVED)`);
   const cpaDraftLabels = [
@@ -1659,7 +1729,7 @@ export async function buildShadowTaxReturnWorkbook(
     wsStateBiz,
     6,
     `STATE S-CORP RETURNS — ARIZONA FORM 120S & CALIFORNIA FORM 100S (${baseYear} & ${projYear})`,
-    'AZ double-weighted sales apportionment & PTE tax; CA single-sales factor, 1.5% franchise tax ($800 min), K-1 adjustments & PTE',
+    'AZ single-sales factor apportionment & PTE tax; CA single-sales factor, 1.5% franchise tax ($800 min), K-1 adjustments & PTE',
     branding,
     [11, 46, 17, 17, 16, 34]
   );
@@ -1669,9 +1739,9 @@ export async function buildShadowTaxReturnWorkbook(
   setDataRow(wsStateBiz, 6, '120S-A1', 'Arizona-Sourced Gross Receipts', f('Inputs!C9', baseInp.azRevenue), f('Inputs!D9', projInp.azRevenue), f('D6-C6', projInp.azRevenue - baseInp.azRevenue), 'AZ market-sourced service sales');
   setDataRow(wsStateBiz, 7, '120S-A2', 'Everywhere Total Gross Receipts', f('Inputs!C11', baseEval.grossReceipts), f('Inputs!D11', projEval.grossReceipts), f('D7-C7', projEval.grossReceipts - baseEval.grossReceipts), 'Denominator for AZ sales factor', { zebra: true });
   setDataRow(wsStateBiz, 8, '120S-A3', 'AZ Sales Ratio (AZ Sales / Total Sales)', f('IF(C7>0,C6/C7,0)', baseEval.azSalesRatio), f('IF(D7>0,D6/D7,0)', projEval.azSalesRatio), f('D8-C8', projEval.azSalesRatio - baseEval.azSalesRatio), 'Sales factor numerator/denominator', { numFmt: FMT.percent2 });
-  setDataRow(wsStateBiz, 9, '120S-A4', 'AZ Apportionment Factor (Double-Weighted Sales)', f('(1+2*C8)/3', baseEval.azApportionmentFactor), f('(1+2*D8)/3', projEval.azApportionmentFactor), f('D9-C9', projEval.azApportionmentFactor - baseEval.azApportionmentFactor), 'Standard AZ double-weighted sales: (100% AZ payroll + 2 × AZ sales) / 3', { numFmt: FMT.percent2, zebra: true });
+  setDataRow(wsStateBiz, 9, '120S-A4', 'AZ Apportionment Factor (Single Sales Factor)', f('C8', baseEval.azApportionmentFactor), f('D8', projEval.azApportionmentFactor), f('D9-C9', projEval.azApportionmentFactor - baseEval.azApportionmentFactor), 'AZ single-sales factor apportionment (matches Horizon & PTE)', { numFmt: FMT.percent2, zebra: true });
   setDataRow(wsStateBiz, 10, '120S-L1', 'Federal Form 1120-S Ordinary Business Income', f(`'1120-S (Fed S-Corp)'!C20`, baseEval.obi), f(`'1120-S (Fed S-Corp)'!D20`, projEval.obi), f('D10-C10', projEval.obi - baseEval.obi), 'Starting point from Fed 1120-S Line 22');
-  setDataRow(wsStateBiz, 11, '120S-L10', 'Arizona-Apportioned S-Corp Net Income (To AZ 140NR)', f('ROUND(C10*C9,0)', baseEval.azApportionedIncome), f('ROUND(D10*D9,0)', projEval.azApportionedIncome), f('D11-C11', projEval.azApportionedIncome - baseEval.azApportionedIncome), 'Flows to AZ Form 140NR Line AZ-2', { bold: true, zebra: true });
+  setDataRow(wsStateBiz, 11, '120S-L10', 'Arizona-Apportioned S-Corp Net Income (Pre-PTE, To AZ 140NR)', f('ROUND(MAX(0,C10+Inputs!C29+Inputs!C31)*C9,0)', baseEval.azApportionedIncome), f('ROUND(MAX(0,D10+Inputs!D29+Inputs!D31)*D9,0)', projEval.azApportionedIncome), f('D11-C11', projEval.azApportionedIncome - baseEval.azApportionedIncome), 'Flows to AZ Form 140NR Line AZ-2 (adds back Fed PTE)', { bold: true, zebra: true });
   setDataRow(wsStateBiz, 12, '120S-L16', 'Arizona Form 120S Minimum Corporate Tax', f(`IF(C6>0,'Tax Tables'!C28,0)`, baseEval.az120sMin), f(`IF(D6>0,'Tax Tables'!D28,0)`, projEval.az120sMin), f('D12-C12', projEval.az120sMin - baseEval.az120sMin), '$50 minimum if AZ-sourced activity');
   setDataRow(wsStateBiz, 13, '120S-PTE', 'Arizona Elective PTE Entity Tax (2.98% when ON)', f('Inputs!C31', baseEval.azPteAmt), f('Inputs!D31', projEval.azPteAmt), f('D13-C13', projEval.azPteAmt - baseEval.azPteAmt), 'Generates 100% credit on AZ 140NR when ON', { zebra: true });
   setDataRow(wsStateBiz, 14, '120S-TOT', 'Total AZ Form 120S Entity Payment (Min + PTE)', f('C12+C13', baseEval.az120sTotal), f('D12+D13', projEval.az120sTotal), f('D14-C14', projEval.az120sTotal - baseEval.az120sTotal), 'Total entity-level remittance to ADOR', { total: true });
@@ -1715,16 +1785,16 @@ export async function buildShadowTaxReturnWorkbook(
   setDataRow(ws1040, 12, 'Line 7', 'Schedule D Net Capital Gain / (Loss) (Incl. Form 7203 Excess)', f(`Inputs!C60+'K-1 & Form 7203'!C43`, baseEval.schD), f(`Inputs!D60+'K-1 & Form 7203'!D43`, projEval.schD), f('D12-C12', projEval.schD - baseEval.schD), 'Brokerage Sch D + Form 7203 excess dist gain');
   setDataRow(ws1040, 13, 'Line 8', 'Schedule 1 / Schedule E S-Corp K-1 Ordinary Income', f(`'1120-S (Fed S-Corp)'!C20`, baseEval.obi), f(`'1120-S (Fed S-Corp)'!D20`, projEval.obi), f('D13-C13', projEval.obi - baseEval.obi), 'Direct link to Form 1120-S Line 22', { zebra: true });
   setDataRow(ws1040, 14, 'Line 9', 'Total Income', f('SUM(C6:C13)', baseEval.totalIncome), f('SUM(D6:D13)', projEval.totalIncome), f('D14-C14', projEval.totalIncome - baseEval.totalIncome), 'Sum of Lines 1a through 8', { bold: true });
-  setDataRow(ws1040, 15, 'Line 10', 'Adjustments to Income (Sch 1 Other + >2% Owner SEHI)', f('Inputs!C61+Inputs!C22', baseEval.sch1Adj), f('Inputs!D61+Inputs!D22', projEval.sch1Adj), f('D15-C15', projEval.sch1Adj - baseEval.sch1Adj), 'Above-the-line deductions reducing AGI', { zebra: true });
+  setDataRow(ws1040, 15, 'Line 10', 'Adjustments to Income (Sch 1 Other + SEHI Capped at W-2)', f('Inputs!C61+MIN(Inputs!C22,MAX(0,Inputs!C15+Inputs!C16))', baseEval.sch1Adj), f('Inputs!D61+MIN(Inputs!D22,MAX(0,Inputs!D15+Inputs!D16))', projEval.sch1Adj), f('D15-C15', projEval.sch1Adj - baseEval.sch1Adj), 'IRC §162(l)(5) Form 7206 W-2 cap applied', { zebra: true });
   setDataRow(ws1040, 16, 'Line 11', 'Adjusted Gross Income (AGI)', f('C14-C15', baseEval.agi), f('D14-D15', projEval.agi), f('D16-C16', projEval.agi - baseEval.agi), 'Feeds Sch 1-A, CA 540, AZ 140NR & Dashboard', { total: true });
 
   styleSectionRow(ws1040, 17, 6, 'FORM 1040 PAGES 1–2 — DEDUCTIONS, TAXABLE INCOME & TOTAL TAX');
   setDataRow(ws1040, 18, 'Line 12', 'Standard Deduction (Incl. Age 65+ Add-On) or Itemized', f(`MAX('Tax Tables'!C14+Inputs!C63*'Tax Tables'!C15,Inputs!C62)`, baseEval.stdOrItemized), f(`MAX('Tax Tables'!D14+Inputs!D63*'Tax Tables'!D15,Inputs!D62)`, projEval.stdOrItemized), f('D18-C18', projEval.stdOrItemized - baseEval.stdOrItemized), 'Base std ded + Age 65+ add-ons');
   setDataRow(ws1040, 19, 'Sch 1-A', 'Enhanced Senior Deduction (From Worksheet A)', f('C35', baseEval.seniorAllowed), f('D35', projEval.seniorAllowed), f('D19-C19', projEval.seniorAllowed - baseEval.seniorAllowed), '6% phase-out above MAGI threshold', { zebra: true });
-  setDataRow(ws1040, 20, 'Line 13', 'Qualified Business Income Deduction (From Worksheet B)', f('C43', baseEval.qbiAllowed), f('D43', projEval.qbiAllowed), f('D20-C20', projEval.qbiAllowed - baseEval.qbiAllowed), 'Form 8995 20% QBI deduction');
+  setDataRow(ws1040, 20, 'Line 13', 'Qualified Business Income Deduction (From Worksheet B)', f('C43', baseEval.qbiAllowed), f('D43', projEval.qbiAllowed), f('D20-C20', projEval.qbiAllowed - baseEval.qbiAllowed), 'Form 8995 / 8995-A QBI deduction');
   setDataRow(ws1040, 21, 'Line 15', 'Federal Taxable Income', f('MAX(0,C16-C18-C19-C20)', baseEval.taxableIncome), f('MAX(0,D16-D18-D19-D20)', projEval.taxableIncome), f('D21-C21', projEval.taxableIncome - baseEval.taxableIncome), 'Line 11 minus Lines 12, Sch 1-A & 13', { total: true });
   setDataRow(ws1040, 22, 'Line 16', 'Income Tax (From Worksheet C — QDCG & IRS Tax Table)', f('C55', baseEval.line16Tax), f('D55', projEval.line16Tax), f('D22-C22', projEval.line16Tax - baseEval.line16Tax), 'Ordinary + 0%/15%/20% preferential tax');
-  setDataRow(ws1040, 23, 'Line 23', 'Net Investment Income Tax (Form 8960 — 3.8% NIIT)', f(`ROUND(MAX(0,MIN(C7+C8+MAX(0,C12),C16-'Tax Tables'!C22))*'Tax Tables'!C23,0)`, baseEval.niit), f(`ROUND(MAX(0,MIN(D7+D8+MAX(0,D12),D16-'Tax Tables'!D22))*'Tax Tables'!D23,0)`, projEval.niit), f('D23-C23', projEval.niit - baseEval.niit), 'Applies above NIIT MAGI threshold', { zebra: true });
+  setDataRow(ws1040, 23, 'Line 23', 'Net Investment Income Tax (Form 8960 — 3.8% NIIT)', f(`ROUND(MAX(0,MIN(C7+C8+MAX(0,C12),C16+Inputs!C54-'Tax Tables'!C22))*'Tax Tables'!C23,0)`, baseEval.niit), f(`ROUND(MAX(0,MIN(D7+D8+MAX(0,D12),D16+Inputs!D54-'Tax Tables'!D22))*'Tax Tables'!D23,0)`, projEval.niit), f('D23-C23', projEval.niit - baseEval.niit), 'Uses MAGI (AGI + Tax-Exempt Interest)', { zebra: true });
   setDataRow(ws1040, 24, 'Line 24', 'Federal Total Tax', f('C22+C23', baseEval.totalFedTax), f('D22+D23', projEval.totalFedTax), f('D24-C24', projEval.totalFedTax - baseEval.totalFedTax), 'Ties to Dashboard Tie-Out & Variance Tracker', { total: true });
   setDataRow(ws1040, 25, 'L25d+26', 'Less: Federal Withholding & 1040-ES Estimated Payments', f('Inputs!C65+Inputs!C66', baseEval.fedPayments), f('Inputs!D65+Inputs!D66', projEval.fedPayments), f('D25-C25', projEval.fedPayments - baseEval.fedPayments), 'Total federal tax prepayments');
   setDataRow(ws1040, 26, 'Line 37', 'Federal Balance Due / (Overpayment)', f('C24-C25', baseEval.fedBalDue), f('D24-D25', projEval.fedBalDue), f('D26-C26', projEval.fedBalDue - baseEval.fedBalDue), 'Net amount due or refund', { bold: true, zebra: true });
@@ -1732,19 +1802,29 @@ export async function buildShadowTaxReturnWorkbook(
   styleSectionRow(ws1040, 28, 6, 'WORKSHEET A — SCHEDULE 1-A ENHANCED SENIOR DEDUCTION (6% PHASE-OUT ABOVE THRESHOLD)');
   setDataRow(ws1040, 29, 'WksA-1', 'Qualifying Seniors Age 65+ Count', f('Inputs!C63', baseInp.seniors65PlusCount), f('Inputs!D63', projInp.seniors65PlusCount), f('D29-C29', projInp.seniors65PlusCount - baseInp.seniors65PlusCount), '0, 1, or 2 eligible taxpayers', { numFmt: FMT.integer });
   setDataRow(ws1040, 30, 'WksA-2', 'Maximum Deduction Before Phase-out ($6,000 / Senior)', f(`C29*'Tax Tables'!C16`, baseEval.seniorMax), f(`D29*'Tax Tables'!D16`, projEval.seniorMax), f('D30-C30', projEval.seniorMax - baseEval.seniorMax), 'Statutory OBBBA 2025-2028 senior deduction', { zebra: true });
-  setDataRow(ws1040, 31, 'WksA-3', 'Modified Adjusted Gross Income (Form 1040 Line 11)', f('C16', baseEval.agi), f('D16', projEval.agi), f('D31-C31', projEval.agi - baseEval.agi), 'MAGI for phase-out test');
+  setDataRow(ws1040, 31, 'WksA-3', 'Modified Adjusted Gross Income (AGI + Tax-Exempt Int)', f('C16+Inputs!C54', baseEval.magi), f('D16+Inputs!D54', projEval.magi), f('D31-C31', projEval.magi - baseEval.magi), 'MAGI incl. Form 1040 Line 2a tax-exempt interest');
   setDataRow(ws1040, 32, 'WksA-4', 'Phase-out Threshold ($150,000 MFJ / $75,000 Single)', f(`'Tax Tables'!C17`, baseTbl.seniorPhaseoutThreshold), f(`'Tax Tables'!D17`, projTbl.seniorPhaseoutThreshold), f('D32-C32', projTbl.seniorPhaseoutThreshold - baseTbl.seniorPhaseoutThreshold), 'Statutory phase-out floor', { zebra: true });
   setDataRow(ws1040, 33, 'WksA-5', 'Excess MAGI Above Phase-out Threshold', f('MAX(0,C31-C32)', baseEval.seniorExcess), f('MAX(0,D31-D32)', projEval.seniorExcess), f('D33-C33', projEval.seniorExcess - baseEval.seniorExcess), 'Subject to 6% reduction per senior');
   setDataRow(ws1040, 34, 'WksA-6', 'Phase-out Reduction (6% × Excess MAGI per Senior)', f(`C29*MIN('Tax Tables'!C16,ROUND(C33*'Tax Tables'!C18,0))`, baseEval.seniorReduction), f(`D29*MIN('Tax Tables'!D16,ROUND(D33*'Tax Tables'!D18,0))`, projEval.seniorReduction), f('D34-C34', projEval.seniorReduction - baseEval.seniorReduction), '12% combined phase-out for 2 MFJ seniors', { zebra: true });
   setDataRow(ws1040, 35, 'WksA-7', 'Allowed Schedule 1-A Enhanced Senior Deduction', f('MAX(0,C30-C34)', baseEval.seniorAllowed), f('MAX(0,D30-D34)', projEval.seniorAllowed), f('D35-C35', projEval.seniorAllowed - baseEval.seniorAllowed), 'Flows to Form 1040 Line Sch 1-A (Row 19)', { bold: true });
 
-  styleSectionRow(ws1040, 37, 6, 'WORKSHEET B — FORM 8995 QUALIFIED BUSINESS INCOME (QBI) 20% DEDUCTION');
+  styleSectionRow(ws1040, 37, 6, 'WORKSHEET B — FORM 8995 / 8995-A QUALIFIED BUSINESS INCOME (QBI) 20% DEDUCTION');
   setDataRow(ws1040, 38, '8995-L2', 'Qualified Business Income (S-Corp K-1 OBI)', f('MAX(0,C13)', baseEval.qbiBase), f('MAX(0,D13)', projEval.qbiBase), f('D38-C38', projEval.qbiBase - baseEval.qbiBase), 'Positive K-1 OBI eligible for §199A');
   setDataRow(ws1040, 39, '8995-L5', '20% of Qualified Business Income', f(`ROUND(C38*'Tax Tables'!C19,0)`, baseEval.qbi20), f(`ROUND(D38*'Tax Tables'!D19,0)`, projEval.qbi20), f('D39-C39', projEval.qbi20 - baseEval.qbi20), 'Preliminary 20% QBI deduction', { zebra: true });
   setDataRow(ws1040, 40, '8995-L11', 'Taxable Income Before QBI Deduction', f('MAX(0,C16-C18-C19)', baseEval.tiBeforeQbi), f('MAX(0,D16-D18-D19)', projEval.tiBeforeQbi), f('D40-C40', projEval.tiBeforeQbi - baseEval.tiBeforeQbi), 'AGI less Std/Itemized & Senior Deduction');
   setDataRow(ws1040, 41, '8995-L12', 'Less: Net Capital Gain (Qual Div + Positive Sch D)', f('Inputs!C56+MAX(0,C12)', baseEval.netCapGain), f('Inputs!D56+MAX(0,D12)', projEval.netCapGain), f('D41-C41', projEval.netCapGain - baseEval.netCapGain), 'Preferential income excluded from §199A cap', { zebra: true });
   setDataRow(ws1040, 42, '8995-L14', '20% of Ordinary Taxable Income Cap', f(`ROUND(MAX(0,C40-C41)*'Tax Tables'!C19,0)`, baseEval.qbiCap20), f(`ROUND(MAX(0,D40-D41)*'Tax Tables'!D19,0)`, projEval.qbiCap20), f('D42-C42', projEval.qbiCap20 - baseEval.qbiCap20), 'IRC §199A(a)(2) taxable income limitation');
-  setDataRow(ws1040, 43, '8995-L15', 'Allowed Form 8995 QBI Deduction (Lesser of L5 or L14)', f('MIN(C39,C42)', baseEval.qbiAllowed), f('MIN(D39,D42)', projEval.qbiAllowed), f('D43-C43', projEval.qbiAllowed - baseEval.qbiAllowed), 'Flows to Form 1040 Line 13 (Row 20)', { bold: true });
+  setDataRow(
+    ws1040,
+    43,
+    '8995-L15',
+    'Allowed Form 8995 / 8995-A QBI Deduction (Incl. §199A W-2 Phase-In)',
+    f(`ROUND(MIN(MAX(0,C39-IF(C40<='Tax Tables'!C49,0,MIN(1,(C40-'Tax Tables'!C49)/'Tax Tables'!C50))*MAX(0,C39-ROUND((Inputs!C15+Inputs!C16+Inputs!C22)*0.5,0))),C42),0)`, baseEval.qbiAllowed),
+    f(`ROUND(MIN(MAX(0,D39-IF(D40<='Tax Tables'!D49,0,MIN(1,(D40-'Tax Tables'!D49)/'Tax Tables'!D50))*MAX(0,D39-ROUND((Inputs!D15+Inputs!D16+Inputs!D22)*0.5,0))),D42),0)`, projEval.qbiAllowed),
+    f('D43-C43', projEval.qbiAllowed - baseEval.qbiAllowed),
+    'Applies 50% W-2 wage phase-in above §199A threshold',
+    { bold: true }
+  );
 
   styleSectionRow(ws1040, 45, 6, 'WORKSHEET C — QUALIFIED DIVIDENDS & CAPITAL GAIN TAX WORKSHEET (WITH IRS $50 TAX TABLE RULE)');
   setDataRow(ws1040, 46, 'QDCG-1', 'Form 1040 Line 15 Taxable Income', f('C21', baseEval.taxableIncome), f('D21', projEval.taxableIncome), f('D46-C46', projEval.taxableIncome - baseEval.taxableIncome), 'Total taxable income');
@@ -1772,13 +1852,13 @@ export async function buildShadowTaxReturnWorkbook(
   styleTableHeader(wsStateInd, 4, ['Ref', 'State Individual Tax Line', baseColHdr, projColHdr, 'YoY Change', 'Statutory / Cross-Sheet Reference']);
 
   styleSectionRow(wsStateInd, 5, 6, 'PART I — ARIZONA FORM 140NR (NONRESIDENT PERSONAL INCOME TAX RETURN)');
-  setDataRow(wsStateInd, 6, 'AZ-1', 'Federal Adjusted Gross Income (Form 1040 Line 11)', f(`'1040 (Fed Personal)'!C16`, baseEval.agi), f(`'1040 (Fed Personal)'!D16`, projEval.agi), f('D6-C6', projEval.agi - baseEval.agi), 'Denominator for AZ income ratio');
+  setDataRow(wsStateInd, 6, 'AZ-1', 'Federal Adjusted Gross Income + State PTE Add-Back', f(`'1040 (Fed Personal)'!C16+Inputs!C29+Inputs!C31`, baseEval.azStateAgi), f(`'1040 (Fed Personal)'!D16+Inputs!D29+Inputs!D31`, projEval.azStateAgi), f('D6-C6', projEval.azStateAgi - baseEval.azStateAgi), 'AZ Form 140NR Line 27 denominator (pre-SS, pre-PTE)');
   setDataRow(wsStateInd, 7, 'AZ-2', 'Arizona-Apportioned S-Corp K-1 Income (From AZ 120S)', f(`'AZ 120S & CA 100S'!C11`, baseEval.azApportionedIncome), f(`'AZ 120S & CA 100S'!D11`, projEval.azApportionedIncome), f('D7-C7', projEval.azApportionedIncome - baseEval.azApportionedIncome), 'Arizona-sourced pass-through income', { zebra: true });
-  setDataRow(wsStateInd, 8, 'AZ-3', 'Arizona Income Ratio (AZ Sourced / Federal AGI)', f('IF(C6>0,MIN(1,MAX(0,C7/C6)),0)', baseEval.azRatio), f('IF(D6>0,MIN(1,MAX(0,D7/D6)),0)', projEval.azRatio), f('D8-C8', projEval.azRatio - baseEval.azRatio), 'Prorates AZ standard deduction & Form 309', { numFmt: FMT.percent2 });
+  setDataRow(wsStateInd, 8, 'AZ-3', 'Arizona Income Ratio (AZ Sourced / Federal AGI)', f('IF(C6>0,MIN(1,MAX(0,C7/C6)),0)', baseEval.azRatio), f('IF(D6>0,MIN(1,MAX(0,D7/D6)),0)', projEval.azRatio), f('D8-C8', projEval.azRatio - baseEval.azRatio), 'Prorates AZ standard deduction (Form 140NR Line 27)', { numFmt: FMT.percent2 });
   setDataRow(wsStateInd, 9, 'AZ-4', 'Prorated Arizona Standard Deduction', f(`ROUND('Tax Tables'!C26*C8,0)`, baseEval.azProratedStdDed), f(`ROUND('Tax Tables'!D26*D8,0)`, projEval.azProratedStdDed), f('D9-C9', projEval.azProratedStdDed - baseEval.azProratedStdDed), 'AZ standard deduction × AZ income ratio', { zebra: true });
   setDataRow(wsStateInd, 10, 'AZ-5', 'Arizona Taxable Income', f('MAX(0,C7-C9)', baseEval.azTaxable), f('MAX(0,D7-D9)', projEval.azTaxable), f('D10-C10', projEval.azTaxable - baseEval.azTaxable), 'AZ gross income less prorated deduction');
   setDataRow(wsStateInd, 11, 'AZ-6', 'Arizona Gross Tax (2.5% Flat Rate)', f(`ROUND(C10*'Tax Tables'!C25,0)`, baseEval.azGrossTax), f(`ROUND(D10*'Tax Tables'!D25,0)`, projEval.azGrossTax), f('D11-C11', projEval.azGrossTax - baseEval.azGrossTax), '2.5% flat statutory AZ tax rate', { zebra: true });
-  setDataRow(wsStateInd, 12, 'AZ-7', 'Less: Form 309 Reverse Credit for Taxes Paid to CA', f('IF(AND(Inputs!C67>0,C31>0),MIN(C11,ROUND(C31*C8,0)),0)', baseEval.azForm309Credit), f('IF(AND(Inputs!D67>0,D31>0),MIN(D11,ROUND(D31*D8,0)),0)', projEval.azForm309Credit), f('D12-C12', projEval.azForm309Credit - baseEval.azForm309Credit), 'CA-AZ reverse credit state agreement');
+  setDataRow(wsStateInd, 12, 'AZ-7', 'Less: Form 309 Reverse Credit for Taxes Paid to CA', f('IF(AND(Inputs!C70>0,C31>0,C23*C30>0),MIN(ROUND(C11*Inputs!C70,0),ROUND(C31*MIN(1,ROUND(C7*Inputs!C70,0)/(C23*C30)),0)),0)', baseEval.azForm309Credit), f('IF(AND(Inputs!D70>0,D31>0,D23*D30>0),MIN(ROUND(D11*Inputs!D70,0),ROUND(D31*MIN(1,ROUND(D7*Inputs!D70,0)/(D23*D30)),0)),0)', projEval.azForm309Credit), f('D12-C12', projEval.azForm309Credit - baseEval.azForm309Credit), 'Applies ONLY during CA residency overlap (Inputs!Row 70)');
   setDataRow(wsStateInd, 13, 'AZ-8', 'Less: Arizona PTE Tax Credit (If AZ PTE Elected)', f(`IF(Inputs!C30=1,'AZ 120S & CA 100S'!C13,0)`, baseEval.azPteCredit), f(`IF(Inputs!D30=1,'AZ 120S & CA 100S'!D13,0)`, projEval.azPteCredit), f('D13-C13', projEval.azPteCredit - baseEval.azPteCredit), '100% credit for AZ 120S PTE payment', { zebra: true });
   setDataRow(wsStateInd, 14, 'AZ-9', 'AZ Form 140NR Net Personal Income Tax', f('MAX(0,C11-C12-C13)', baseEval.azNetTax), f('MAX(0,D11-D12-D13)', projEval.azNetTax), f('D14-C14', projEval.azNetTax - baseEval.azNetTax), 'Ties to Dashboard Tie-Out & Variance Tracker', { total: true });
   setDataRow(wsStateInd, 15, 'AZ-10', 'Less: AZ Withholding & Estimated Payments', f('Inputs!C69', baseInp.azWithholdingEst), f('Inputs!D69', projInp.azWithholdingEst), f('D15-C15', projInp.azWithholdingEst - baseInp.azWithholdingEst), 'AZ tax prepayments');
@@ -1786,7 +1866,7 @@ export async function buildShadowTaxReturnWorkbook(
 
   styleSectionRow(wsStateInd, 18, 6, 'PART II — CALIFORNIA FORM 540 / 540NR (CALIFORNIA PERSONAL INCOME TAX RETURN)');
   setDataRow(wsStateInd, 19, 'CA-1', 'Federal Adjusted Gross Income (Form 1040 Line 11)', f(`'1040 (Fed Personal)'!C16`, baseEval.agi), f(`'1040 (Fed Personal)'!D16`, projEval.agi), f('D19-C19', projEval.agi - baseEval.agi), 'Starting point for CA Form 540 / 540NR');
-  setDataRow(wsStateInd, 20, 'SchCA-A', 'CA Schedule CA Additions (Conformity + Positive K-1 Adj)', f(`MAX(0,Inputs!C27)+MAX(0,'AZ 120S & CA 100S'!C28)`, baseEval.caAdd), f(`MAX(0,Inputs!D27)+MAX(0,'AZ 120S & CA 100S'!D28)`, projEval.caAdd), f('D20-C20', projEval.caAdd - baseEval.caAdd), 'CA conformity & K-1(100S) additions', { zebra: true });
+  setDataRow(wsStateInd, 20, 'SchCA-A', 'CA Schedule CA Additions (Conformity + K-1 + Fed PTE Add-Back)', f(`MAX(0,Inputs!C27)+MAX(0,'AZ 120S & CA 100S'!C28)+Inputs!C29+Inputs!C31`, baseEval.caAdd), f(`MAX(0,Inputs!D27)+MAX(0,'AZ 120S & CA 100S'!D28)+Inputs!D29+Inputs!D31`, projEval.caAdd), f('D20-C20', projEval.caAdd - baseEval.caAdd), 'CA conformity, K-1(100S) & Fed PTE deduction add-back', { zebra: true });
   setDataRow(wsStateInd, 21, 'SchCA-B1', 'CA Other Subtractions (Depr / Disposal & Conformity)', f(`ABS(MIN(0,Inputs!C27))+ABS(MIN(0,'AZ 120S & CA 100S'!C28))`, baseEval.caOtherSub), f(`ABS(MIN(0,Inputs!D27))+ABS(MIN(0,'AZ 120S & CA 100S'!D28))`, projEval.caOtherSub), f('D21-C21', projEval.caOtherSub - baseEval.caOtherSub), 'Includes CA vs. Fed depreciation disposal adj');
   // EXACTLY ROW 22 — SchCA-B including +Inputs!C64 / +Inputs!D64 for California's 100% Social Security Exemption
   setDataRow(wsStateInd, 22, 'SchCA-B', 'CA Subtractions (Other + 100% Social Security Exemption)', f('C21+Inputs!C64', baseEval.caSchCaB), f('D21+Inputs!D64', projEval.caSchCaB), f('D22-C22', projEval.caSchCaB - baseEval.caSchCaB), 'Automatically subtracts 100% of Taxable SS (+Inputs!Row 64)', { bold: true, zebra: true });

@@ -24,6 +24,7 @@ import type {
   ProvenanceField,
   SetupConfig,
   StateApportionmentSplit,
+  TaxYearRecord,
   WorkspaceProfileMode,
 } from '../types/tax';
 import {
@@ -43,6 +44,7 @@ import {
   normalizeStateSplit,
   removeApportionmentState,
   resolveStateApportionmentForYear,
+  summarizeResidencyTimeline,
   sumStateSplit,
   updateDefaultStateApportionmentSplit,
   updateYearStateApportionmentSplit,
@@ -59,6 +61,7 @@ import { PersonProfileCard } from './PersonProfileCard';
 
 interface SetupViewProps {
   setup: SetupConfig;
+  years?: TaxYearRecord[];
   workspaceMode: WorkspaceProfileMode;
   onSwitchWorkspaceMode: (mode: WorkspaceProfileMode) => void;
   onResetSandboxMode: (mode: 'test_persona' | 'blank_user') => void;
@@ -80,6 +83,7 @@ const SAMPLE_PROMPTS = [
 
 export const SetupView: React.FC<SetupViewProps> = ({
   setup,
+  years,
   workspaceMode,
   onSwitchWorkspaceMode,
   onResetSandboxMode,
@@ -725,62 +729,95 @@ export const SetupView: React.FC<SetupViewProps> = ({
             </div>
 
             {/* Dynamic State Domicile & Apportionment States */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-              <div>
-                <label
-                  htmlFor="setup_home_state"
-                  className="block text-xs font-medium text-slate-700 mb-1"
-                >
-                  Primary / Home State
-                </label>
-                <select
-                  id="setup_home_state"
-                  value={setup.home_state ?? ''}
-                  onChange={(e) =>
-                    onUpdateSetup({
-                      ...setup,
-                      home_state: e.target.value,
-                    })
-                  }
-                  className="w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-900 focus:border-teal-700 focus:outline-none"
-                >
-                  <option value="">Not set</option>
-                  {ALL_US_STATE_OPTIONS.map((st) => (
-                    <option key={st.code} value={st.code}>
-                      {st.code} — {st.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              {(setup.multi_state_active || setup.residency_change_active || setup.secondary_state) && (
-                <div>
-                  <label
-                    htmlFor="setup_secondary_state"
-                    className="block text-xs font-medium text-slate-700 mb-1"
-                  >
-                    Secondary / Apportionment State
-                  </label>
-                  <select
-                    id="setup_secondary_state"
-                    value={setup.secondary_state ?? ''}
-                    onChange={(e) =>
-                      onUpdateSetup({
-                        ...setup,
-                        secondary_state: e.target.value,
-                      })
-                    }
-                    className="w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-900 focus:border-teal-700 focus:outline-none"
-                  >
-                    <option value="">None (Single State)</option>
-                    {ALL_US_STATE_OPTIONS.map((st) => (
-                      <option key={st.code} value={st.code}>
-                        {st.code} — {st.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              )}
-            </div>
+            {(() => {
+              const residencyTimeline =
+                years && years.length > 0
+                  ? summarizeResidencyTimeline(years, setup.home_state)
+                  : null;
+              const hasTransition = Boolean(
+                setup.residency_change_active || residencyTimeline?.hasResidencyTransition
+              );
+              return (
+                <>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                    <div>
+                      <label
+                        htmlFor="setup_home_state"
+                        className="block text-xs font-medium text-slate-700 mb-1"
+                      >
+                        {hasTransition
+                          ? 'Anchor / Primary Business State (Base Domicile)'
+                          : 'Primary / Home State'}
+                      </label>
+                      <select
+                        id="setup_home_state"
+                        value={setup.home_state ?? ''}
+                        onChange={(e) =>
+                          onUpdateSetup({
+                            ...setup,
+                            home_state: e.target.value,
+                          })
+                        }
+                        className="w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-900 focus:border-teal-700 focus:outline-none"
+                      >
+                        <option value="">Not set</option>
+                        {ALL_US_STATE_OPTIONS.map((st) => (
+                          <option key={st.code} value={st.code}>
+                            {st.code} — {st.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    {(setup.multi_state_active || setup.residency_change_active || setup.secondary_state) && (
+                      <div>
+                        <label
+                          htmlFor="setup_secondary_state"
+                          className="block text-xs font-medium text-slate-700 mb-1"
+                        >
+                          Secondary / Apportionment State
+                        </label>
+                        <select
+                          id="setup_secondary_state"
+                          value={setup.secondary_state ?? ''}
+                          onChange={(e) =>
+                            onUpdateSetup({
+                              ...setup,
+                              secondary_state: e.target.value,
+                            })
+                          }
+                          className="w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-900 focus:border-teal-700 focus:outline-none"
+                        >
+                          <option value="">None (Single State)</option>
+                          {ALL_US_STATE_OPTIONS.map((st) => (
+                            <option key={st.code} value={st.code}>
+                              {st.code} — {st.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+                  </div>
+
+                  {hasTransition && residencyTimeline && residencyTimeline.summaryText && (
+                    <div className="rounded-md border border-teal-200/80 bg-teal-50/50 px-3 py-2 text-[11px] text-slate-700 space-y-0.5">
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
+                        <span className="font-semibold text-teal-900">
+                          Authoritative Per-Year Personal Residency Timeline
+                        </span>
+                        <span className="font-mono text-[10.5px] font-semibold text-teal-800">
+                          {residencyTimeline.summaryText}
+                        </span>
+                      </div>
+                      <p className="text-[10.5px] text-slate-600 leading-snug">
+                        Per-year state filings govern personal residency and state income tax
+                        (including part-year proration and 0%-tax domicile years). The anchor state
+                        above remains the baseline S-Corp apportionment reference.
+                      </p>
+                    </div>
+                  )}
+                </>
+              );
+            })()}
 
             {setup.has_scorp && (() => {
               const activeStates = getActiveBusinessStates(setup);

@@ -13,6 +13,10 @@ import {
   formatRothIraGuardrailSummary,
 } from '../utils/personTax';
 import { DEFAULT_PROFILE_SEED, isDefaultSeedSetup } from '../data/profiles';
+import {
+  evaluateReasonableCompFloor,
+  formatReasonableCompFloorDisplay,
+} from './validator';
 
 function formatCompactBalanceDue(amount: number): string {
   const rounded = Math.round(amount);
@@ -398,7 +402,7 @@ export const MASTER_SCHEDULE_CATALOG: ScheduleLineItem[] = [
     section: 'income_comp',
     label: 'Total W-2 Compensation',
     code: 'total_w2_compensation',
-    description: 'Auto-calculated combined cash W-2 compensation (expand to edit individual W-2 compensation inputs).',
+    description: 'Auto-calculated combined cash W-2 compensation (expand to edit individual W-2 compensation inputs). Forecast years show the active IRS reasonable-compensation floor and headroom.',
     bold: true,
     summable: true,
     computeCell: (c, _i, _all, setup) => {
@@ -408,9 +412,31 @@ export const MASTER_SCHEDULE_CATALOG: ScheduleLineItem[] = [
           ? c.scorp_in.debra_w2_wages
           : 0;
       const total = primaryVal + spouseVal;
+
+      const isForecastScorpYear =
+        setup.has_scorp && !c.is_locked_actuals && c.tax_year > setup.anchor_actuals_year;
+      if (!isForecastScorpYear) {
+        return {
+          display: formatCurrency(total),
+          numericValue: total,
+        };
+      }
+
+      const compFloor = evaluateReasonableCompFloor(
+        c.scorp_in.officer_w2_wages,
+        c.scorp_out.ordinary_business_income_1120s
+      );
+      const floorDisplay = formatReasonableCompFloorDisplay(
+        compFloor,
+        c.scorp_in.gross_receipts_revenue
+      );
+
       return {
         display: formatCurrency(total),
         numericValue: total,
+        subLabel: floorDisplay?.subLabel,
+        subTone: floorDisplay?.subTone,
+        detailTooltip: floorDisplay?.detailTooltip,
       };
     },
   },

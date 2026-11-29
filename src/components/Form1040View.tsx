@@ -699,6 +699,22 @@ export const Form1040View: React.FC<Form1040ViewProps> = ({
                 value: formatCurrency(-comp.form_1040_out.deduction_amount),
               },
               {
+                label: 'Enhanced Senior Deduction (Sch 1-A)',
+                code: 'enhanced_senior_deduction_allowed',
+                value:
+                  comp.form_1040_out.enhanced_senior_deduction_allowed > 0
+                    ? formatCurrency(-comp.form_1040_out.enhanced_senior_deduction_allowed)
+                    : '$0',
+                subLabel:
+                  yr.tax_year > 2028
+                    ? 'Sunset after 2028'
+                    : comp.form_1040_out.enhanced_senior_deduction_lost > 0
+                    ? `-${formatCurrency(comp.form_1040_out.enhanced_senior_deduction_lost)} MAGI phase-out`
+                    : comp.form_1040_out.enhanced_senior_deduction_max > 0
+                    ? 'Full $6k/senior allowed'
+                    : 'Age 65+ required',
+              },
+              {
                 label: 'QBI Deduction (Section 199A)',
                 code: 'qualified_business_income_deduction',
                 value: formatCurrency(-comp.form_1040_out.qualified_business_income_deduction),

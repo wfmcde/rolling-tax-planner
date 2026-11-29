@@ -746,6 +746,7 @@ function migrateTaxYearForV3(yr: TaxYearRecord, setup: SetupConfig): TaxYearReco
     dbp_collateral_requirement: finiteNum(rawD.dbp_collateral_requirement, 0),
     qualified_plan_contribution: finiteNum(rawD.qualified_plan_contribution, 0),
     rollover_amount: finiteNum(rawD.rollover_amount, 0),
+    ...(rawD.rollover_amount_override === true ? { rollover_amount_override: true } : {}),
     rollover_source_type:
       typeof rawD.rollover_source_type === 'string' ? rawD.rollover_source_type : 'None',
     annuity_contract_value: finiteNum(rawD.annuity_contract_value, 0),

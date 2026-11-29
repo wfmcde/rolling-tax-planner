@@ -12,6 +12,7 @@ import {
   DEFAULT_SS_COLA_FORWARD_RATE,
   createDefaultPersonProfile,
   parseBirthDate,
+  syncPersonSsProfileFromYears,
 } from '../utils/personTax';
 import {
   ALL_SCHEDULE_ITEM_IDS,
@@ -24,6 +25,7 @@ import {
 import { DEFAULT_IRMAA_GROWTH_RATE, sanitizeIrmaaThresholdOverrides } from './irmaa';
 import { DEFAULT_PROFILE_SEED, isDefaultSeedSetup } from '../data/profiles';
 import { calculateSixYearPlan } from './taxEngine';
+import { computeDbpActuarialWaterfall } from './dbpActuarial';
 import {
   applySetupApportionmentToYear,
   getActiveBusinessStates,
@@ -763,8 +765,44 @@ export function reconcileDerivedPlannerState(state: PlannerState): PlannerState 
     };
   });
 
-  // Step 2: Run the authoritative 6-year tax engine to resolve K-1 OBI, basis rollforward, and retirement
+  // Step 2: Run the authoritative 7-year tax engine (and DBP actuarial waterfall when active)
   const computedYears = calculateSixYearPlan(state.setup, preSyncedYears);
+  const dbpWaterfall = state.setup.has_dbp
+    ? computeDbpActuarialWaterfall(state.setup, preSyncedYears, computedYears)
+    : null;
+
+  // Step 2b: Align profile-level SS suspension metadata (suspend_fra_to_70 / suspend_start_year / resume_age)
+  // with effective per-year Horizon modes while pinning any undefined non-suspended sibling years so tax math is invariant.
+  const primarySsSync = syncPersonSsProfileFromYears(
+    state.setup.primary_profile,
+    state.setup.primary_birth_year,
+    preSyncedYears.map((yr, idx) => ({
+      tax_year: yr.tax_year,
+      is_locked_actuals: yr.is_locked_actuals,
+      explicitMode: yr.form_1040.ss_bill_mode,
+      computedMode: computedYears[idx]?.form_1040_out.primary_ss_mode ?? 'off',
+    })),
+    state.setup.current_tax_year
+  );
+  const spouseSsSync = syncPersonSsProfileFromYears(
+    state.setup.spouse_profile,
+    state.setup.spouse_birth_year,
+    preSyncedYears.map((yr, idx) => ({
+      tax_year: yr.tax_year,
+      is_locked_actuals: yr.is_locked_actuals,
+      explicitMode: yr.form_1040.ss_debra_mode,
+      computedMode: computedYears[idx]?.form_1040_out.spouse_ss_mode ?? 'off',
+    })),
+    state.setup.current_tax_year
+  );
+  const nextSetup: SetupConfig =
+    primarySsSync?.changed || spouseSsSync?.changed
+      ? {
+          ...state.setup,
+          ...(primarySsSync?.changed ? { primary_profile: primarySsSync.profile } : {}),
+          ...(spouseSsSync?.changed ? { spouse_profile: spouseSsSync.profile } : {}),
+        }
+      : state.setup;
 
   // Step 3: Write authoritative derived fields back onto non-locked forecast years (never mutating locked actuals)
   const syncedYears: TaxYearRecord[] = preSyncedYears.map((yr, idx) => {
@@ -776,6 +814,10 @@ export function reconcileDerivedPlannerState(state: PlannerState): PlannerState 
       state.setup.has_scorp && yr.scorp_1120s.auto_sync_k1
         ? compYr.scorp_out.ordinary_business_income_1120s
         : yr.form_1040.schedule_k1_ordinary_income;
+    const nextOpEx =
+      state.setup.has_scorp && yr.scorp_1120s.operating_expenses_override == null
+        ? compYr.scorp_out.effective_operating_expenses
+        : yr.scorp_1120s.operating_expenses;
     const nextBegBasis =
       idx > 0
         ? computedYears[idx - 1].scorp_out.stock_basis_ending
@@ -790,11 +832,45 @@ export function reconcileDerivedPlannerState(state: PlannerState): PlannerState 
         ? 0
         : yr.dbp_and_retirement.dbp_actual_contribution;
 
+    const isTerminationYear =
+      state.setup.has_dbp &&
+      (yr.dbp_and_retirement.dbp_status === 'terminating' ||
+        (state.setup.dbp_planned_termination_year !== null &&
+          yr.tax_year === state.setup.dbp_planned_termination_year));
+    const dbpTermRow =
+      isTerminationYear && dbpWaterfall
+        ? dbpWaterfall.rows.find((r) => r.taxYear === yr.tax_year)
+        : undefined;
+    const isRolloverOverridden = yr.dbp_and_retirement.rollover_amount_override === true;
+    const nextRollover = isRolloverOverridden
+      ? yr.dbp_and_retirement.rollover_amount
+      : isTerminationYear && dbpTermRow
+      ? round0(dbpTermRow.eoyAssets)
+      : !state.setup.has_dbp || yr.dbp_and_retirement.dbp_status === 'terminated'
+      ? 0
+      : yr.dbp_and_retirement.rollover_amount;
+    const nextRolloverSource =
+      isTerminationYear && nextRollover > 0 && yr.dbp_and_retirement.rollover_source_type === 'None'
+        ? 'Defined Benefit Plan Termination'
+        : yr.dbp_and_retirement.rollover_source_type;
+
+    const pinnedBillMode = primarySsSync?.pinUndefinedYears[yr.tax_year];
+    const pinnedDebraMode = spouseSsSync?.pinUndefinedYears[yr.tax_year];
+    const nextBillMode =
+      pinnedBillMode !== undefined ? pinnedBillMode : yr.form_1040.ss_bill_mode;
+    const nextDebraMode =
+      pinnedDebraMode !== undefined ? pinnedDebraMode : yr.form_1040.ss_debra_mode;
+
     if (
       yr.form_1040.schedule_k1_ordinary_income === nextK1 &&
+      yr.form_1040.ss_bill_mode === nextBillMode &&
+      yr.form_1040.ss_debra_mode === nextDebraMode &&
+      yr.scorp_1120s.operating_expenses === nextOpEx &&
       yr.scorp_1120s.stock_basis_beginning === nextBegBasis &&
       yr.scorp_1120s.aaa_balance_beginning === nextBegAaa &&
-      yr.dbp_and_retirement.dbp_actual_contribution === nextDbpActual
+      yr.dbp_and_retirement.dbp_actual_contribution === nextDbpActual &&
+      yr.dbp_and_retirement.rollover_amount === nextRollover &&
+      yr.dbp_and_retirement.rollover_source_type === nextRolloverSource
     ) {
       return yr;
     }
@@ -804,15 +880,20 @@ export function reconcileDerivedPlannerState(state: PlannerState): PlannerState 
       form_1040: {
         ...yr.form_1040,
         schedule_k1_ordinary_income: nextK1,
+        ...(nextBillMode !== undefined ? { ss_bill_mode: nextBillMode } : {}),
+        ...(nextDebraMode !== undefined ? { ss_debra_mode: nextDebraMode } : {}),
       },
       scorp_1120s: {
         ...yr.scorp_1120s,
+        operating_expenses: nextOpEx,
         stock_basis_beginning: nextBegBasis,
         aaa_balance_beginning: nextBegAaa,
       },
       dbp_and_retirement: {
         ...yr.dbp_and_retirement,
         dbp_actual_contribution: nextDbpActual,
+        rollover_amount: nextRollover,
+        rollover_source_type: nextRolloverSource,
       },
     };
   });
@@ -841,6 +922,16 @@ export function reconcileDerivedPlannerState(state: PlannerState): PlannerState 
         ? k401Line.remaining
         : r2(target401k - k401Line.ytd);
 
+      const payrollLine = nextPnl.pnl.payroll_taxes ?? { ytd: 0, remaining: 0 };
+      const targetPayrollTax = Math.max(0, Math.round(projComp.scorp_out.employer_payroll_taxes));
+      const isSeededUnpushedPayroll =
+        !nextPnl.last_pushed_at &&
+        isDefaultSeedSetup(state.setup) &&
+        payrollLine.ytd === DEFAULT_PROFILE_SEED.default_pnl_2026.pnl_fixed_lines.payroll_taxes?.ytd;
+      const nextPayrollRem = isSeededUnpushedPayroll
+        ? r2(targetPayrollTax - payrollLine.ytd)
+        : payrollLine.remaining;
+
       const priorEndingBasis =
         projIdx > 0 ? computedYears[projIdx - 1].scorp_out.stock_basis_ending : null;
       const prevBegOverride = nextPnl.balance_sheet.beginning_stock_basis_override;
@@ -855,6 +946,7 @@ export function reconcileDerivedPlannerState(state: PlannerState): PlannerState 
       if (
         nextDbpRem !== dbpLine.remaining ||
         next401kRem !== k401Line.remaining ||
+        nextPayrollRem !== payrollLine.remaining ||
         nextBegOverride !== prevBegOverride
       ) {
         nextPnl = {
@@ -863,6 +955,9 @@ export function reconcileDerivedPlannerState(state: PlannerState): PlannerState 
             ...nextPnl.pnl,
             dbp_contribution: { ytd: dbpLine.ytd, remaining: nextDbpRem },
             employer_401k: { ytd: k401Line.ytd, remaining: next401kRem },
+            ...(nextPayrollRem !== payrollLine.remaining
+              ? { payroll_taxes: { ytd: payrollLine.ytd, remaining: nextPayrollRem } }
+              : {}),
           },
           balance_sheet: {
             ...nextPnl.balance_sheet,
@@ -900,6 +995,7 @@ export function reconcileDerivedPlannerState(state: PlannerState): PlannerState 
 
   return {
     ...state,
+    setup: nextSetup,
     years: syncedYears,
     ...(nextPnl ? { pnl_balance_sheet: nextPnl } : {}),
     ...(nextCadence ? { cadence_forecaster: nextCadence } : {}),

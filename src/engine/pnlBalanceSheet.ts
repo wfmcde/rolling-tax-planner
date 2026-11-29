@@ -354,39 +354,119 @@ export function createInitialPnlBalanceSheetState(
     const seed2026 = DEFAULT_PROFILE_SEED.forecast_2026_2030_inputs[2026];
     const billW2Ytd = seedPnl.bill_w2_ytd;
     const debraW2Ytd = seedPnl.debra_w2_ytd;
-    const billW2Remaining = round2(Math.max(0, (seed2026?.bill_w2 ?? billW2Ytd) - billW2Ytd));
-    const debraW2Remaining = round2(Math.max(0, (seed2026?.debra_w2 ?? debraW2Ytd) - debraW2Ytd));
+    const targetBillW2 = year2026?.scorp_1120s.bill_w2_wages ?? seed2026?.bill_w2 ?? billW2Ytd;
+    const targetDebraW2 = year2026?.scorp_1120s.debra_w2_wages ?? seed2026?.debra_w2 ?? debraW2Ytd;
+    const billW2Remaining = round2(Math.max(0, targetBillW2 - billW2Ytd));
+    const debraW2Remaining = round2(Math.max(0, targetDebraW2 - debraW2Ytd));
 
     const fixed = seedPnl.pnl_fixed_lines;
     const getFixed = (id: PnlLineId): PnlLineAmounts =>
       fixed[id] ? { ytd: fixed[id]!.ytd, remaining: fixed[id]!.remaining } : { ytd: 0, remaining: 0 };
 
+    const targetCaRev = round2(
+      Math.max(0, year2026?.scorp_1120s.ca_revenue ?? seed2026?.ca_revenue ?? 0)
+    );
+    const targetAzRev = round2(
+      Math.max(0, year2026?.scorp_1120s.az_revenue ?? seed2026?.az_revenue ?? 0)
+    );
+    const caRevYtd = round2(Math.min(getFixed('ca_revenue').ytd, targetCaRev));
+    const azRevYtd = round2(Math.min(getFixed('az_revenue').ytd, targetAzRev));
+
+    const targetSehi = round2(
+      Math.max(
+        0,
+        year2026?.form_1040.health_insurance_premiums ?? seed2026?.sehi_medicare_premiums ?? 0
+      )
+    );
+    const sehiYtd = round2(Math.min(getFixed('sehi_medicare').ytd, targetSehi));
+
+    // Align Employer Payroll Taxes to Horizon 2026 per-person FICA + FUTA formula (6.2% OASDI + 1.45% Medicare + $420 FUTA each)
+    const calcErPayroll = (w2: number): number =>
+      w2 > 0 ? Math.round(Math.min(w2, 184500) * 0.062) + Math.round(w2 * 0.0145) + 420 : 0;
+    const targetPayrollTax = calcErPayroll(targetBillW2) + calcErPayroll(targetDebraW2);
+    const payrollTaxYtd = round2(Math.min(getFixed('payroll_taxes').ytd, targetPayrollTax));
+
+    // Align Schedule K interest & 50% nondeductible meals to Horizon 2026 so Form 7203 basis ties to $0
+    const targetSchedKInt = round2(Math.max(0, year2026?.scorp_1120s.schedule_k_interest_income ?? 0));
+    const targetMealsGross = round2(
+      Math.max(0, (year2026?.scorp_1120s.schedule_k_nondeductible_expenses ?? 0) * 2)
+    );
+    const targetOpEx = round2(
+      Math.max(0, year2026?.scorp_1120s.operating_expenses ?? seed2026?.operating_expenses ?? 40230)
+    );
+
+    const rentsLine = getFixed('rents');
+    const caFtbLine = getFixed('ca_ftb_tax');
+    const profFeesLine = getFixed('professional_fees');
+    const subsLine = getFixed('subscriptions_software');
+    const telLine = getFixed('telephone_internet');
+    const travelLine = getFixed('travel');
+    const mealsLine: PnlLineAmounts = { ytd: 0, remaining: targetMealsGross };
+    const officeLine = getFixed('office_expense');
+    const insLine = getFixed('insurance');
+    const utilLine = getFixed('utilities');
+    const bankLine = getFixed('bank_payroll_fees');
+    const baseOtherLine = getFixed('other_deductions');
+    const opexBeforeOther =
+      rentsLine.ytd +
+      rentsLine.remaining +
+      caFtbLine.ytd +
+      caFtbLine.remaining +
+      profFeesLine.ytd +
+      profFeesLine.remaining +
+      subsLine.ytd +
+      subsLine.remaining +
+      telLine.ytd +
+      telLine.remaining +
+      travelLine.ytd +
+      travelLine.remaining +
+      (mealsLine.ytd + mealsLine.remaining) * 0.5 +
+      officeLine.ytd +
+      officeLine.remaining +
+      insLine.ytd +
+      insLine.remaining +
+      utilLine.ytd +
+      utilLine.remaining +
+      bankLine.ytd +
+      bankLine.remaining;
+    const otherTarget = round2(Math.max(0, targetOpEx - opexBeforeOther));
+    const otherYtd = round2(Math.min(baseOtherLine.ytd, otherTarget));
+    const otherLine: PnlLineAmounts = {
+      ytd: otherYtd,
+      remaining: round2(otherTarget - otherYtd),
+    };
+
     const pnl: Record<PnlLineId, PnlLineAmounts> = {
-      ca_revenue: getFixed('ca_revenue'),
-      az_revenue: getFixed('az_revenue'),
+      ca_revenue: { ytd: caRevYtd, remaining: round2(targetCaRev - caRevYtd) },
+      az_revenue: { ytd: azRevYtd, remaining: round2(targetAzRev - azRevYtd) },
       bill_officer_w2: { ytd: billW2Ytd, remaining: billW2Remaining },
       debra_salaries_wages: { ytd: debraW2Ytd, remaining: debraW2Remaining },
       dbp_contribution: { ytd: 0, remaining: initialDbpRemaining },
       employer_401k: { ytd: 0, remaining: initialEmployer401kRemaining },
-      sehi_medicare: getFixed('sehi_medicare'),
-      rents: getFixed('rents'),
-      payroll_taxes: getFixed('payroll_taxes'),
-      ca_ftb_tax: getFixed('ca_ftb_tax'),
-      professional_fees: getFixed('professional_fees'),
-      subscriptions_software: getFixed('subscriptions_software'),
-      telephone_internet: getFixed('telephone_internet'),
-      travel: getFixed('travel'),
-      meals_gross: getFixed('meals_gross'),
-      office_expense: getFixed('office_expense'),
-      insurance: getFixed('insurance'),
-      utilities: getFixed('utilities'),
-      bank_payroll_fees: getFixed('bank_payroll_fees'),
-      other_deductions: getFixed('other_deductions'),
-      schedule_k_interest: getFixed('schedule_k_interest'),
+      sehi_medicare: { ytd: sehiYtd, remaining: round2(targetSehi - sehiYtd) },
+      rents: rentsLine,
+      payroll_taxes: { ytd: payrollTaxYtd, remaining: round2(targetPayrollTax - payrollTaxYtd) },
+      ca_ftb_tax: caFtbLine,
+      professional_fees: profFeesLine,
+      subscriptions_software: subsLine,
+      telephone_internet: telLine,
+      travel: travelLine,
+      meals_gross: mealsLine,
+      office_expense: officeLine,
+      insurance: insLine,
+      utilities: utilLine,
+      bank_payroll_fees: bankLine,
+      other_deductions: otherLine,
+      schedule_k_interest: { ytd: 0, remaining: targetSchedKInt },
     };
 
+    const targetDraws = round2(
+      Math.max(0, year2026?.scorp_1120s.scorp_distributions_total ?? seed2026?.member_draws ?? 0)
+    );
     const balance_sheet: BalanceSheetProjectionInputs = {
       ...seedPnl.balance_sheet,
+      member_draws_ytd: targetDraws,
+      member_draws_remaining: 0,
       pension_payable_ye: DEFAULT_PROFILE_SEED.default_pension_payable_ye,
       beginning_stock_basis_override: year2025EndingBasis,
     };
@@ -457,15 +537,25 @@ export function normalizePnlBalanceSheetState(
 
   const isDefaultProfile = isDefaultSeedSetup(setup);
 
-  // Seamlessly upgrade earlier placeholder seed strictly for saved default-profile records
+  // Seamlessly upgrade earlier placeholder or un-pushed pre-sync seed strictly for saved default-profile records
   if (isDefaultProfile) {
-    const legacyPl = DEFAULT_PROFILE_SEED.default_pnl_2026.legacy_2026_09_30_placeholder;
+    const seedPnl = DEFAULT_PROFILE_SEED.default_pnl_2026;
+    const legacyPl = seedPnl.legacy_2026_09_30_placeholder;
     const isLegacyPlaceholderSeed =
       raw.balance_sheet.as_of_date === legacyPl.as_of_date &&
       raw.balance_sheet.operating_cash_ytd === legacyPl.operating_cash_ytd &&
       raw.balance_sheet.member_draws_ytd === legacyPl.member_draws_ytd &&
       raw.pnl.ca_revenue?.ytd === legacyPl.ca_revenue_ytd;
-    if (isLegacyPlaceholderSeed) {
+    const isLegacyPreSyncDefaultSeed =
+      !raw.last_pushed_at &&
+      raw.pnl.sehi_medicare?.ytd === seedPnl.pnl_fixed_lines.sehi_medicare?.ytd &&
+      raw.pnl.sehi_medicare?.remaining === seedPnl.pnl_fixed_lines.sehi_medicare?.remaining &&
+      raw.pnl.payroll_taxes?.ytd === seedPnl.pnl_fixed_lines.payroll_taxes?.ytd &&
+      raw.pnl.payroll_taxes?.remaining === seedPnl.pnl_fixed_lines.payroll_taxes?.remaining &&
+      raw.balance_sheet.member_draws_ytd === seedPnl.balance_sheet.member_draws_ytd &&
+      raw.pnl.ca_revenue?.ytd === seedPnl.pnl_fixed_lines.ca_revenue?.ytd &&
+      raw.pnl.ca_revenue?.remaining === seedPnl.pnl_fixed_lines.ca_revenue?.remaining;
+    if (isLegacyPlaceholderSeed || isLegacyPreSyncDefaultSeed) {
       return defaults;
     }
   }

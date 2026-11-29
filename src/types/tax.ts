@@ -348,6 +348,7 @@ export interface SCorp1120SOutputs {
   stock_basis_additions: number;
   stock_basis_reductions: number;
   stock_basis_ending: number;
+  state_stock_basis_ending?: number;
   aaa_balance_ending: number;
   excess_distribution_capital_gain: number;
   reasonable_comp_ratio: number;
@@ -364,6 +365,8 @@ export interface DbpAndRetirementInputs {
   dbp_collateral_requirement: number;
   qualified_plan_contribution: number;
   rollover_amount: number;
+  /** True when user explicitly entered a custom rollover amount; otherwise auto-synced to termination-year projected EOY trust assets */
+  rollover_amount_override?: boolean;
   rollover_source_type: string;
   annuity_contract_value: number;
   annuity_payout_amount: number;
@@ -386,6 +389,7 @@ export interface StateFilingInputs {
 
 export interface StateFilingOutputs extends StateFilingInputs {
   state_apportioned_income: number;
+  state_alloc_ratio?: number;
   state_taxable_income: number;
   state_personal_tax_liability: number;
   state_entity_tax_liability: number;

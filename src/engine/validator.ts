@@ -65,6 +65,207 @@ export function formatReasonableCompFindingMessage(
   return `Officer W-2 wages ($${safeW2.toLocaleString()}) represent ${pct} of combined officer compensation + ordinary business income ($${combined.toLocaleString()}). Review IRS S-Corp reasonable compensation benchmarks.`;
 }
 
+export const REASONABLE_COMP_MIN_RATIO = 0.3;
+export const REASONABLE_COMP_MIN_OBI_THRESHOLD = 50000;
+
+export type ReasonableCompFloorStatus =
+  | 'above_floor'
+  | 'below_floor'
+  | 'missing_w2'
+  | 'safe_low_obi'
+  | 'no_obi';
+
+export interface ReasonableCompFloorEvaluation {
+  officerW2: number;
+  ordinaryBusinessIncome: number;
+  combinedCompAndObi: number;
+  ratio: number;
+  ratioPercent: string;
+  /** Minimum officer W-2 floor under the 30% W-2 / (W-2 + OBI) rule (rounded up to whole dollar) */
+  minFloor: number;
+  /** Signed dollar headroom above floor (non-negative when at/above floor, negative when short) */
+  headroom: number;
+  /** True when K-1 OBI exceeds the $50,000 low-comp guardrail trigger threshold */
+  obiExceedsTrigger: boolean;
+  /** Exact guardrail rule triggered by runGuardrailValidation() */
+  guardrailRule: 'scorp_missing_officer_w2' | 'low_reasonable_comp' | null;
+  status: ReasonableCompFloorStatus;
+}
+
+/**
+ * Single source of truth for the IRS S-Corp reasonable compensation / low-W-2 guardrail check.
+ * Consumed by both `runGuardrailValidation()` and the Seven-Year Horizon `Total W-2 Compensation`
+ * sub-label so the displayed floor, headroom, and warning state always match guardrail alerts.
+ */
+export function evaluateReasonableCompFloor(
+  officerW2: number,
+  ordinaryBusinessIncome: number
+): ReasonableCompFloorEvaluation {
+  const numericW2 = Number.isFinite(officerW2) ? officerW2 : 0;
+  const numericObi = Number.isFinite(ordinaryBusinessIncome) ? ordinaryBusinessIncome : 0;
+  const safeW2 = Math.max(0, Math.round(numericW2));
+  const rawObi = Math.round(numericObi);
+  const safeObi = Math.max(0, rawObi);
+  const combined = safeW2 + safeObi;
+  const ratio = computeReasonableCompRatio(numericW2, numericObi);
+  const ratioPercent = formatReasonableCompPercent(numericW2, numericObi);
+  const obiExceedsTrigger = numericObi > REASONABLE_COMP_MIN_OBI_THRESHOLD;
+
+  if (numericObi <= 0) {
+    return {
+      officerW2: safeW2,
+      ordinaryBusinessIncome: rawObi,
+      combinedCompAndObi: combined,
+      ratio,
+      ratioPercent,
+      minFloor: 0,
+      headroom: safeW2,
+      obiExceedsTrigger: false,
+      guardrailRule: null,
+      status: 'no_obi',
+    };
+  }
+
+  const rawMinFloor = Math.ceil(REASONABLE_COMP_MIN_RATIO * combined);
+
+  if (numericW2 <= 0) {
+    return {
+      officerW2: 0,
+      ordinaryBusinessIncome: rawObi,
+      combinedCompAndObi: combined,
+      ratio: 0,
+      ratioPercent: '0.0%',
+      minFloor: rawMinFloor,
+      headroom: -rawMinFloor,
+      obiExceedsTrigger,
+      guardrailRule: 'scorp_missing_officer_w2',
+      status: 'missing_w2',
+    };
+  }
+
+  if (obiExceedsTrigger && ratio < REASONABLE_COMP_MIN_RATIO) {
+    return {
+      officerW2: safeW2,
+      ordinaryBusinessIncome: rawObi,
+      combinedCompAndObi: combined,
+      ratio,
+      ratioPercent,
+      minFloor: rawMinFloor,
+      headroom: safeW2 - rawMinFloor,
+      obiExceedsTrigger: true,
+      guardrailRule: 'low_reasonable_comp',
+      status: 'below_floor',
+    };
+  }
+
+  if (ratio >= REASONABLE_COMP_MIN_RATIO) {
+    return {
+      officerW2: safeW2,
+      ordinaryBusinessIncome: rawObi,
+      combinedCompAndObi: combined,
+      ratio,
+      ratioPercent,
+      minFloor: rawMinFloor,
+      headroom: Math.max(0, safeW2 - rawMinFloor),
+      obiExceedsTrigger,
+      guardrailRule: null,
+      status: 'above_floor',
+    };
+  }
+
+  return {
+    officerW2: safeW2,
+    ordinaryBusinessIncome: rawObi,
+    combinedCompAndObi: combined,
+    ratio,
+    ratioPercent,
+    minFloor: rawMinFloor,
+    headroom: safeW2 - rawMinFloor,
+    obiExceedsTrigger: false,
+    guardrailRule: null,
+    status: 'safe_low_obi',
+  };
+}
+
+function formatShortFloorDollars(amount: number): string {
+  const abs = Math.abs(Math.round(amount));
+  if (abs >= 1_000_000) return `$${(abs / 1_000_000).toFixed(2)}M`;
+  if (abs >= 1_000) return `$${(abs / 1_000).toFixed(1)}k`;
+  return `$${abs}`;
+}
+
+export interface ReasonableCompFloorDisplay {
+  subLabel: string;
+  subTone: 'neutral' | 'positive' | 'warning' | 'danger';
+  detailTooltip: string;
+}
+
+/**
+ * Formats the compact Seven-Year Horizon sub-label, tone, and hover breakdown tooltip
+ * beneath `Total W-2 Compensation` directly from `evaluateReasonableCompFloor()`.
+ */
+export function formatReasonableCompFloorDisplay(
+  evaluation: ReasonableCompFloorEvaluation,
+  grossRevenue: number
+): ReasonableCompFloorDisplay | null {
+  const {
+    officerW2,
+    ordinaryBusinessIncome,
+    combinedCompAndObi,
+    ratioPercent,
+    minFloor,
+    headroom,
+    obiExceedsTrigger,
+    status,
+  } = evaluation;
+
+  if (status === 'no_obi') {
+    if (grossRevenue <= 0) return null;
+    return {
+      subLabel: 'No OBI floor',
+      subTone: 'neutral',
+      detailTooltip: `No IRS reasonable-compensation floor applies: K-1 Ordinary Business Income is $${ordinaryBusinessIncome.toLocaleString()} (≤ $0).`,
+    };
+  }
+
+  if (status === 'missing_w2') {
+    return {
+      subLabel: obiExceedsTrigger
+        ? `Min ≥ ${formatShortFloorDollars(minFloor)} (30%) · $0 W-2`
+        : 'W-2 > $0 req.',
+      subTone: 'danger',
+      detailTooltip: `IRS Reasonable Comp Error Active: S-Corp K-1 OBI is $${ordinaryBusinessIncome.toLocaleString()} with $0 officer W-2 wages. Officer W-2 compensation is required (30% benchmark: $${minFloor.toLocaleString()}).`,
+    };
+  }
+
+  if (status === 'below_floor') {
+    const shortfall = Math.abs(headroom);
+    return {
+      subLabel: `Min ≥ ${formatShortFloorDollars(minFloor)} (30%) · -${formatShortFloorDollars(shortfall)}`,
+      subTone: 'warning',
+      detailTooltip: `IRS Reasonable Comp Warning Active: Officer W-2 ($${officerW2.toLocaleString()}) is ${ratioPercent} of combined W-2 + K-1 OBI ($${combinedCompAndObi.toLocaleString()}), which is $${shortfall.toLocaleString()} below the 30% guardrail floor ($${minFloor.toLocaleString()}; triggers when K-1 OBI > $50,000).`,
+    };
+  }
+
+  if (status === 'safe_low_obi') {
+    return {
+      subLabel: 'OBI ≤ $50k · No flag',
+      subTone: 'neutral',
+      detailTooltip: `No IRS Guardrail Flag: Officer W-2 ($${officerW2.toLocaleString()}) is ${ratioPercent} of combined W-2 + K-1 OBI ($${combinedCompAndObi.toLocaleString()}; 30% benchmark $${minFloor.toLocaleString()}), but K-1 OBI ($${ordinaryBusinessIncome.toLocaleString()}) is at or below the $50,000 guardrail trigger threshold.`,
+    };
+  }
+
+  // status === 'above_floor'
+  const extraSafeNote = obiExceedsTrigger
+    ? ''
+    : ` K-1 OBI ($${ordinaryBusinessIncome.toLocaleString()}) is also at or below the $50,000 guardrail trigger threshold.`;
+  return {
+    subLabel: `Min ≥ ${formatShortFloorDollars(minFloor)} (30%) · +${formatShortFloorDollars(headroom)}`,
+    subTone: 'positive',
+    detailTooltip: `IRS Reasonable Comp Floor (30% of W-2 + OBI): Min ≥ $${minFloor.toLocaleString()} vs. $${officerW2.toLocaleString()} W-2 (${ratioPercent} of $${combinedCompAndObi.toLocaleString()} combined W-2 + $${ordinaryBusinessIncome.toLocaleString()} K-1 OBI). Headroom: +$${headroom.toLocaleString()} above guardrail floor.${extraSafeNote}`,
+  };
+}
+
 export function formatReasonableCompExplanationSummary(
   officerW2: number,
   ordinaryBusinessIncome: number,
@@ -223,9 +424,9 @@ export function runGuardrailValidation(
     if (setup.has_scorp) {
       const officerW2 = comp.scorp_in.officer_w2_wages;
       const obi = comp.scorp_out.ordinary_business_income_1120s;
-      const liveRatio = computeReasonableCompRatio(officerW2, obi);
+      const compFloor = evaluateReasonableCompFloor(officerW2, obi);
 
-      if (obi > 0 && officerW2 <= 0) {
+      if (compFloor.guardrailRule === 'scorp_missing_officer_w2') {
         pushIssue('scorp_missing_officer_w2', yr.tax_year, {
           category: 'scorp_comp',
           severity: 'error',
@@ -234,8 +435,7 @@ export function runGuardrailValidation(
           field_reference: 'scorp_1120s.officer_w2_wages',
           target_tab: 'scorp',
         });
-      } else if (obi > 50000 && liveRatio < 0.3) {
-        const ratioPercent = formatReasonableCompPercent(officerW2, obi);
+      } else if (compFloor.guardrailRule === 'low_reasonable_comp') {
         pushIssue('low_reasonable_comp', yr.tax_year, {
           category: 'scorp_comp',
           severity: 'warning',
@@ -244,10 +444,10 @@ export function runGuardrailValidation(
           field_reference: 'scorp_1120s.officer_w2_wages',
           target_tab: 'scorp',
           reasonable_comp_meta: {
-            officer_w2: Math.max(0, Math.round(officerW2)),
-            ordinary_business_income: Math.max(0, Math.round(obi)),
-            ratio: liveRatio,
-            ratio_percent: ratioPercent,
+            officer_w2: compFloor.officerW2,
+            ordinary_business_income: Math.max(0, compFloor.ordinaryBusinessIncome),
+            ratio: compFloor.ratio,
+            ratio_percent: compFloor.ratioPercent,
           },
         });
       }

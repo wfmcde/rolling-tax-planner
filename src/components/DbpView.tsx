@@ -209,7 +209,7 @@ export const DbpView: React.FC<DbpViewProps> = ({
   };
 
   /**
-   * Bi-directional W-2 Salary sync with Six-Year Horizon:
+   * Bi-directional W-2 Salary sync with Seven-Year Horizon:
    * - S-Corp MFJ: cell displays W-2 Box 1 pensionable comp (Base Gross W-2 + >2% Owner SEHI);
    *   subtracts SEHI before updating Base Gross W-2 split (preserving existing spouse ratio, 50/50 if $0).
    * - Single/HOH: assigns 100% of Base Gross W-2 to primary W-2.
@@ -258,7 +258,7 @@ export const DbpView: React.FC<DbpViewProps> = ({
   };
 
   /**
-   * Bi-directional Planned DBP sync with Six-Year Horizon:
+   * Bi-directional Planned DBP sync with Seven-Year Horizon:
    * Updates dbp_actual_contribution, auto-activates from terminated if > 0,
    * and syncs dbp_max_deductible_contribution with the live Dynamic 404 Max Limit.
    */
@@ -379,7 +379,7 @@ export const DbpView: React.FC<DbpViewProps> = ({
           e.stopPropagation();
           setEditingCell({ key: cellKey, draft: String(Math.round(value)) });
         }}
-        title="Click to edit inline (syncs bi-directionally with Six-Year Horizon)"
+        title="Click to edit inline (syncs bi-directionally with Seven-Year Horizon)"
         className={`w-full max-w-[104px] ml-auto block rounded border border-slate-200/90 bg-slate-50/70 hover:bg-white hover:border-teal-600 px-1.5 py-0.5 text-right font-mono tabular-nums text-xs transition-colors ${toneClass}`}
       >
         {formatCurrency(value)}
@@ -711,23 +711,30 @@ export const DbpView: React.FC<DbpViewProps> = ({
         {/* Actuarial Formula Chain Strip (Live for Selected Year) */}
         {selectedRow && (
           <div className="px-5 py-3 bg-slate-900 text-slate-100 border-b border-slate-800">
-            <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
-              <div className="text-[11px] font-semibold text-teal-300">
+            <div
+              data-pdf-flow="inline"
+              className="flex flex-wrap items-center justify-between gap-2 mb-1.5"
+            >
+              <div data-pdf-inline="true" className="text-[11px] font-semibold text-teal-300">
                 Actuarial Formula Chain · {selectedRow.taxYear} (Plan Yr {selectedRow.planYear}
                 {selectedRow.participantAge !== null ? ` · Age ${selectedRow.participantAge}` : ''})
               </div>
-              <div className="text-[11px] text-slate-400 font-mono tabular-nums">
+              <div data-pdf-inline="true" className="text-[11px] text-slate-400 font-mono tabular-nums">
                 Trust Growth: {(config.trust_growth_rate * 100).toFixed(1)}% · §417(e) Rate:{' '}
                 {(config.valuation_interest_rate * 100).toFixed(2)}%
               </div>
             </div>
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 text-xs font-mono tabular-nums">
+            <div
+              data-pdf-flow="inline"
+              className="flex flex-wrap items-center gap-x-2 gap-y-1.5 text-xs font-mono tabular-nums"
+            >
               <div
+                data-pdf-inline="true"
                 className="flex items-baseline gap-1"
                 title={
                   selectedRow.sehiIncluded > 0
                     ? `Horizon Cash W-2 ${formatCurrency(selectedRow.baseW2Salary)} + S-Corp >2% Owner Health (SEHI) ${formatCurrency(selectedRow.sehiIncluded)} = W-2 Box 1 Pensionable Comp ${formatCurrency(selectedRow.w2Salary)} (IRS Notice 2008-1)`
-                    : 'Pensionable W-2 Box 1 Compensation (matches Six-Year Horizon)'
+                    : 'Pensionable W-2 Box 1 Compensation (matches Seven-Year Horizon)'
                 }
               >
                 {selectedRow.sehiIncluded > 0 ? (
@@ -752,34 +759,37 @@ export const DbpView: React.FC<DbpViewProps> = ({
                   </>
                 )}
               </div>
-              <ArrowRight className="w-3.5 h-3.5 text-slate-500 shrink-0" aria-hidden="true" />
-              <div className="flex items-baseline gap-1">
+              <span data-pdf-text="->" className="inline-flex items-center">
+                <ArrowRight className="w-3.5 h-3.5 text-slate-500 shrink-0" aria-hidden="true" />
+              </span>
+              <div data-pdf-inline="true" className="flex items-baseline gap-1">
                 <span className="font-sans text-[11px] text-slate-400">High-3</span>
                 <span className="text-white font-semibold">
                   {formatCurrency(selectedRow.rollingHigh3)}
                 </span>
               </div>
               <span className="text-slate-500">×</span>
-              <div className="flex items-baseline gap-1">
+              <div data-pdf-inline="true" className="flex items-baseline gap-1">
                 <span className="font-sans text-[11px] text-slate-400">Phase-In</span>
                 <span className="text-slate-200">
                   {Math.round(selectedRow.phaseInPct * 100)}%
                 </span>
               </div>
               <span className="text-slate-500">=</span>
-              <div className="flex items-baseline gap-1">
+              <div data-pdf-inline="true" className="flex items-baseline gap-1">
                 <span className="font-sans text-[11px] text-slate-400">415(b)</span>
                 <span className="text-white font-semibold">
                   {formatCurrency(selectedRow.annuity415b)}
                 </span>
               </div>
               <span className="text-slate-500">×</span>
-              <div className="flex items-baseline gap-1">
+              <div data-pdf-inline="true" className="flex items-baseline gap-1">
                 <span className="font-sans text-[11px] text-slate-400">417(e)</span>
                 <span className="text-slate-200">{selectedRow.factor417e.toFixed(2)}</span>
               </div>
               <span className="text-slate-500">=</span>
               <div
+                data-pdf-inline="true"
                 className="flex items-baseline gap-1"
                 title={`Current-year ${Math.round(selectedRow.phaseInPct * 100)}% phased-in §415(b) Statutory Ceiling: ${formatCurrency(selectedRow.statutoryCeiling)} · Ultimate 100% §415(b) Ceiling: ${formatCurrency(selectedRow.fullStatutoryCeiling)}`}
               >
@@ -792,6 +802,7 @@ export const DbpView: React.FC<DbpViewProps> = ({
               </div>
               <span className="text-slate-600 px-0.5">|</span>
               <div
+                data-pdf-inline="true"
                 className="flex items-baseline gap-1"
                 title={`IRC §404(o) 100% Deductible Cap: min(1.50 × FT ${formatCurrency(selectedRow.fundingTarget)} + TNC ${formatCurrency(selectedRow.targetNormalCost)} = ${formatCurrency(selectedRow.fundingTarget + selectedRow.cushionAmount404o + selectedRow.targetNormalCost)}, 100% §415(b) ${formatCurrency(selectedRow.fullStatutoryCeiling)})`}
               >
@@ -802,6 +813,7 @@ export const DbpView: React.FC<DbpViewProps> = ({
               </div>
               <span className="text-slate-500">−</span>
               <div
+                data-pdf-inline="true"
                 className="flex items-baseline gap-1"
                 title={`Pre-Contribution Assets = BOY Assets ${formatCurrency(selectedRow.boyAssets)} + Trust Growth ${formatCurrency(selectedRow.trustGrowthDollars)}`}
               >
@@ -811,7 +823,7 @@ export const DbpView: React.FC<DbpViewProps> = ({
                 </span>
               </div>
               <span className="text-slate-500">=</span>
-              <div className="flex items-baseline gap-1">
+              <div data-pdf-inline="true" className="flex items-baseline gap-1">
                 <span className="font-sans text-[11px] text-teal-300">Dynamic 404 Max</span>
                 <span className="text-teal-300 font-semibold">
                   {formatCurrency(selectedRow.dynamic404Max)}
@@ -881,7 +893,7 @@ export const DbpView: React.FC<DbpViewProps> = ({
                 <th className="py-2.5 px-3">Year / Plan Yr</th>
                 <th
                   className="py-2.5 px-2 text-right"
-                  title="W-2 Box 1 pensionable compensation (Six-Year Horizon Cash W-2 + S-Corp >2% SEHI per IRS Notice 2008-1)"
+                  title="W-2 Box 1 pensionable compensation (Seven-Year Horizon Cash W-2 + S-Corp >2% SEHI per IRS Notice 2008-1)"
                 >
                   W-2 Box 1 (DBP)
                 </th>
@@ -1392,16 +1404,42 @@ export const DbpView: React.FC<DbpViewProps> = ({
               onChange={(v) => updateDbp({ qualified_plan_contribution: v })}
             />
 
-            <NumericField
-              label="Direct Rollover Amount"
-              fieldCode="rollover_amount"
-              prefix="$"
-              step={10000}
-              value={dbp.rollover_amount}
-              disabled={isLocked}
-              onChange={(v) => updateDbp({ rollover_amount: v })}
-              helperText="Non-taxable direct trustee-to-trustee rollover"
-            />
+            <div className="space-y-1">
+              <NumericField
+                label="Direct Rollover Amount"
+                fieldCode="rollover_amount"
+                prefix="$"
+                step={10000}
+                value={dbp.rollover_amount}
+                disabled={isLocked}
+                onChange={(v) =>
+                  updateDbp({ rollover_amount: v, rollover_amount_override: true })
+                }
+                helperText={
+                  dbp.dbp_status === 'terminating' && !dbp.rollover_amount_override
+                    ? 'Auto-synced to projected termination-year EOY trust balance (direct tax-free rollover)'
+                    : 'Non-taxable direct trustee-to-trustee rollover'
+                }
+              />
+              {!isLocked &&
+                dbp.dbp_status === 'terminating' &&
+                dbp.rollover_amount_override &&
+                selectedRow && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateDbp({
+                        rollover_amount: Math.round(selectedRow.eoyAssets),
+                        rollover_amount_override: false,
+                      })
+                    }
+                    className="text-[11px] font-medium text-teal-800 hover:underline no-print-screen"
+                  >
+                    Reset to projected {yr.tax_year} EOY trust balance (
+                    {formatCurrency(selectedRow.eoyAssets)})
+                  </button>
+                )}
+            </div>
 
             <NumericField
               label="Annuity Contract Value"

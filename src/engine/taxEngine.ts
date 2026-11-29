@@ -1975,6 +1975,7 @@ export function calculateSixYearPlan(
       stock_basis_additions: stockBasisAdditions,
       stock_basis_reductions: stockBasisReductions,
       stock_basis_ending: stockBasisEnding,
+      state_stock_basis_ending: setup.has_scorp ? (runningStateStockBasis ?? stockBasisEnding) : 0,
       aaa_balance_ending: aaaEnding,
       excess_distribution_capital_gain: excessDistributionCapGain,
       reasonable_comp_ratio: reasonableCompRatio,
@@ -2490,23 +2491,29 @@ export function calculateSixYearPlan(
           : 0;
       }
 
+      // AZ Form 140NR Line 27 ("Arizona percentage") divides AZ gross income by Federal AGI
+      // (before subtracting AZ's Social Security exemption); CA Form 540NR divides CA AGI by
+      // total CA-adjusted AGI (after CA's Schedule CA Social Security subtraction).
+      const allocDenominator =
+        sf.state_code === 'AZ' && sf.residency_status === 'non_resident'
+          ? Math.max(0, stateAgiBaseForTax + conformityAdj)
+          : stateBaseAgi;
       const allocRatio =
-        stateBaseAgi > 0 ? Math.min(1, stateAllocatedIncome / stateBaseAgi) : 0;
+        allocDenominator > 0 ? Math.min(1, stateAllocatedIncome / allocDenominator) : 0;
 
+      const isCa540Nr =
+        sf.state_code === 'CA' &&
+        rule.mode === 'progressive' &&
+        Boolean(rule.brackets) &&
+        sf.residency_status !== 'resident';
+      const fullStd = rule.mode === 'none' ? 0 : round0(rule.stdDeduction * scale);
       const proratedStd =
         rule.mode === 'none'
           ? 0
           : sf.residency_status === 'resident'
-          ? round0(rule.stdDeduction * scale)
-          : round0(rule.stdDeduction * scale * allocRatio);
+          ? fullStd
+          : round0(fullStd * allocRatio);
       const stateTaxable = round0(Math.max(0, stateAllocatedIncome - proratedStd));
-
-      let rawPersonalTax = 0;
-      if (rule.mode === 'flat' && rule.flatRate) {
-        rawPersonalTax = round0(stateTaxable * rule.flatRate);
-      } else if (rule.mode === 'progressive' && rule.brackets) {
-        rawPersonalTax = computeProgressiveTax(stateTaxable, rule.brackets, scale).tax;
-      }
 
       // Apply state personal & senior exemption credits (full for resident; prorated for part-year/non-resident)
       const fullExemptionCredits = round0(
@@ -2514,13 +2521,39 @@ export function calculateSixYearPlan(
           (rule.seniorExemptionCredit ?? 0) * seniorCount) *
           scale
       );
-      const exemptionCredits =
-        rule.mode === 'none'
-          ? 0
-          : sf.residency_status === 'resident'
-          ? fullExemptionCredits
-          : round0(fullExemptionCredits * allocRatio);
-      const personalTaxAfterExemption = Math.max(0, rawPersonalTax - exemptionCredits);
+
+      let personalTaxAfterExemption = 0;
+      if (isCa540Nr && rule.brackets) {
+        // Statutory CA Form 540NR "California Method" (FTB 540NR Lines 31–37):
+        // Compute full-year progressive tax (+ 1% Mental Health surtax over $1M) less full exemption
+        // credits on worldwide CA-adjusted AGI, then multiply by the CA income ratio (allocRatio).
+        const fullYearTaxable = round0(Math.max(0, stateBaseAgi - fullStd));
+        const fullYearProgTax = computeProgressiveTax(fullYearTaxable, rule.brackets, scale).tax;
+        const fullYearMentalHealth = round0(Math.max(0, fullYearTaxable - 1_000_000) * 0.01);
+        const fullYearNetTax = Math.max(
+          0,
+          fullYearProgTax + fullYearMentalHealth - fullExemptionCredits
+        );
+        personalTaxAfterExemption = round0(fullYearNetTax * allocRatio);
+      } else {
+        let rawPersonalTax = 0;
+        if (rule.mode === 'flat' && rule.flatRate) {
+          rawPersonalTax = round0(stateTaxable * rule.flatRate);
+        } else if (rule.mode === 'progressive' && rule.brackets) {
+          rawPersonalTax = computeProgressiveTax(stateTaxable, rule.brackets, scale).tax;
+          if (sf.state_code === 'CA') {
+            rawPersonalTax += round0(Math.max(0, stateTaxable - 1_000_000) * 0.01);
+          }
+        }
+
+        const exemptionCredits =
+          rule.mode === 'none'
+            ? 0
+            : sf.residency_status === 'resident'
+            ? fullExemptionCredits
+            : round0(fullExemptionCredits * allocRatio);
+        personalTaxAfterExemption = Math.max(0, rawPersonalTax - exemptionCredits);
+      }
 
       const ptePaid = pteTaxPaidByState[sf.state_code] ?? 0;
 
@@ -2545,6 +2578,7 @@ export function calculateSixYearPlan(
         rule,
         stateBaseAgi,
         stateAllocatedIncome,
+        allocRatio,
         stateTaxable,
         rawPersonalTax: personalTaxAfterExemption,
         ptePaid,
@@ -2635,6 +2669,7 @@ export function calculateSixYearPlan(
       stateOutputs.push({
         ...item.sf,
         state_apportioned_income: item.stateAllocatedIncome,
+        state_alloc_ratio: item.allocRatio,
         state_taxable_income: item.stateTaxable,
         state_personal_tax_liability: finalPersonalStateTax,
         state_entity_tax_liability: item.entityStateTax,

@@ -882,3 +882,135 @@ export function applySetupApportionmentToYear(
     state_filings: nextFilings,
   };
 }
+
+export interface YearResidencySummary {
+  taxYear: number;
+  residentStates: string[];
+  isPartYear: boolean;
+  primaryResidentState: string;
+  label: string;
+}
+
+/**
+ * Resolves authoritative personal state residency for a specific tax year from
+ * per-year `state_filings[]`, falling back to `fallbackHomeState` only when no
+ * resident/part-year filing exists on that year.
+ */
+export function resolveResidencyForYear(
+  years: TaxYearRecord[] | undefined,
+  taxYear: number,
+  fallbackHomeState?: string
+): YearResidencySummary {
+  const yr = years?.find((y) => y.tax_year === taxYear);
+  const fallback = sanitizeStateCode(fallbackHomeState);
+  if (!yr || !Array.isArray(yr.state_filings) || yr.state_filings.length === 0) {
+    return {
+      taxYear,
+      residentStates: fallback ? [fallback] : [],
+      isPartYear: false,
+      primaryResidentState: fallback,
+      label: fallback || 'Not set',
+    };
+  }
+
+  const fullResidents = yr.state_filings.filter((sf) => sf.residency_status === 'resident');
+  if (fullResidents.length > 0) {
+    const codes = fullResidents.map((sf) => sanitizeStateCode(sf.state_code)).filter(Boolean);
+    const primary = codes[0] ?? fallback;
+    const isNoTax = primary ? NO_INCOME_TAX_STATE_CODES.has(primary) : false;
+    return {
+      taxYear,
+      residentStates: codes,
+      isPartYear: false,
+      primaryResidentState: primary,
+      label: codes.length > 0 ? `${codes.join(' / ')}${isNoTax ? ' (0% tax)' : ''}` : fallback || 'Not set',
+    };
+  }
+
+  const partYears = yr.state_filings
+    .filter((sf) => sf.residency_status === 'part_year_resident')
+    .sort((a, b) => (a.residency_start_date || '').localeCompare(b.residency_start_date || ''));
+  if (partYears.length > 0) {
+    const codes = partYears.map((sf) => sanitizeStateCode(sf.state_code)).filter(Boolean);
+    const arrival = partYears[partYears.length - 1];
+    const moveDate = arrival?.residency_start_date;
+    const shortDate =
+      moveDate && /^\d{4}-\d{2}-\d{2}$/.test(moveDate)
+        ? (() => {
+            const [, mm, dd] = moveDate.split('-');
+            const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+            return `${months[Number(mm) - 1] ?? mm} ${Number(dd)}`;
+          })()
+        : '';
+    const primary = codes[codes.length - 1] ?? fallback;
+    return {
+      taxYear,
+      residentStates: codes,
+      isPartYear: true,
+      primaryResidentState: primary,
+      label:
+        codes.length >= 2
+          ? `${codes.join(' → ')}${shortDate ? ` (${shortDate})` : ''}`
+          : `${codes[0]} (Part-Year)`,
+    };
+  }
+
+  return {
+    taxYear,
+    residentStates: fallback ? [fallback] : [],
+    isPartYear: false,
+    primaryResidentState: fallback,
+    label: fallback || 'Not set',
+  };
+}
+
+/**
+ * Produces a compact multi-year personal residency timeline strictly from per-year
+ * `state_filings[]` (e.g., "2025: CA · 2026: CA → WA (Jun 20) · 2027–2031: WA (0% tax)").
+ */
+export function summarizeResidencyTimeline(
+  years: TaxYearRecord[] | undefined,
+  fallbackHomeState?: string
+): { hasResidencyTransition: boolean; summaryText: string; latestResidentState: string } {
+  if (!years || years.length === 0) {
+    const fb = sanitizeStateCode(fallbackHomeState);
+    return {
+      hasResidencyTransition: false,
+      summaryText: fb || '',
+      latestResidentState: fb,
+    };
+  }
+
+  const ordered = [...years].sort((a, b) => a.tax_year - b.tax_year);
+  const perYear = ordered.map((yr) =>
+    resolveResidencyForYear(ordered, yr.tax_year, fallbackHomeState)
+  );
+
+  const segments: Array<{ startYear: number; endYear: number; label: string }> = [];
+  for (const item of perYear) {
+    const prev = segments[segments.length - 1];
+    if (prev && prev.label === item.label) {
+      prev.endYear = item.taxYear;
+    } else {
+      segments.push({ startYear: item.taxYear, endYear: item.taxYear, label: item.label });
+    }
+  }
+
+  const hasResidencyTransition =
+    segments.length > 1 || perYear.some((p) => p.isPartYear);
+  const latestResidentState = perYear[perYear.length - 1]?.primaryResidentState ?? '';
+  const summaryText = segments
+    .map((seg) =>
+      seg.startYear === seg.endYear
+        ? `${seg.startYear}: ${seg.label}`
+        : `${seg.startYear}–${seg.endYear}: ${seg.label}`
+    )
+    .join(' · ');
+
+  return {
+    hasResidencyTransition,
+    summaryText,
+    latestResidentState,
+  };
+}
+

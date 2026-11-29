@@ -117,26 +117,46 @@ export function buildAllScreensPdfFilename(profileName: string, date = new Date(
 }
 
 function isHiddenOrExcluded(el: Element): boolean {
-  if (el.matches(SKIP_SELECTOR)) return true;
+  if (typeof el.matches === 'function' && el.matches(SKIP_SELECTOR)) return true;
   if (el.getAttribute('aria-hidden') === 'true') return true;
-  if (el instanceof HTMLElement) {
+  if (typeof HTMLElement !== 'undefined' && el instanceof HTMLElement) {
     if (el.hidden) return true;
-    const style = window.getComputedStyle(el);
-    if (style.display === 'none' || style.visibility === 'hidden') return true;
+    if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+      const style = window.getComputedStyle(el);
+      if (style.display === 'none' || style.visibility === 'hidden') return true;
+    }
   }
   return false;
 }
 
+function isHorizontalFlexContainer(el: Element): boolean {
+  const cls = typeof el.className === 'string' ? el.className : '';
+  if (!cls) return false;
+  const tokens = cls.split(/\s+/);
+  const hasFlex = tokens.includes('flex') || tokens.includes('inline-flex');
+  if (!hasFlex) return false;
+  if (tokens.includes('flex-col') || tokens.includes('grid')) return false;
+  return true;
+}
+
 /**
  * Extracts clean visible text from an element while honoring form controls
- * (inputs, selects, checkboxes) and skipping interactive chrome marked no-print-screen.
+ * (inputs, selects, checkboxes), horizontal flex/inline flows (such as formula chains),
+ * and skipping interactive chrome marked no-print-screen.
  */
-function extractNodeText(node: Node): string {
-  if (node.nodeType === Node.TEXT_NODE) {
+export function extractNodeText(node: Node, inInlineFlow = false): string {
+  if (node.nodeType === 3) {
     return node.textContent ?? '';
   }
-  if (node.nodeType !== Node.ELEMENT_NODE) return '';
+  if (node.nodeType !== 1) return '';
   const el = node as Element;
+
+  // Allow explicit printable symbol/text override (e.g., data-pdf-text="->" around an aria-hidden SVG arrow)
+  const pdfTextOverride = el.getAttribute('data-pdf-text');
+  if (pdfTextOverride !== null) {
+    return ` ${pdfTextOverride} `;
+  }
+
   if (isHiddenOrExcluded(el)) return '';
 
   const tag = el.tagName.toLowerCase();
@@ -160,12 +180,32 @@ function extractNodeText(node: Node): string {
     return (el as HTMLTextAreaElement).value ?? '';
   }
 
+  const pdfFlow = el.getAttribute('data-pdf-flow');
+  const isExplicitInline = el.getAttribute('data-pdf-inline') === 'true';
+  const isHorizFlex = isHorizontalFlexContainer(el);
+  const childInInlineFlow = inInlineFlow || pdfFlow === 'inline' || isExplicitInline || isHorizFlex;
+
   const parts: string[] = [];
   for (const child of Array.from(el.childNodes)) {
-    const txt = extractNodeText(child);
+    const txt = extractNodeText(child, childInInlineFlow);
     if (txt) parts.push(txt);
   }
-  const joined = parts.join('');
+
+  // Horizontal flex items rely on CSS gap-* instead of whitespace text nodes; join cleanly with spaces
+  const joined = (pdfFlow === 'inline' || isExplicitInline || isHorizFlex)
+    ? parts
+        .map((p) => p.replace(/[ \t]+/g, ' ').trim())
+        .filter(Boolean)
+        .join(' ')
+    : parts.join('');
+
+  if (!joined) return '';
+
+  // Keep inline/flex child <div> tokens on the same horizontal line instead of stacking vertically
+  if (inInlineFlow || isExplicitInline) {
+    return `${joined} `;
+  }
+
   if (
     tag === 'div' ||
     tag === 'p' ||
@@ -181,7 +221,7 @@ function extractNodeText(node: Node): string {
 }
 
 function getCleanText(el: Element): string {
-  return sanitizePdfText(extractNodeText(el));
+  return sanitizePdfText(extractNodeText(el, false));
 }
 
 function getSingleLineText(el: Element): string {

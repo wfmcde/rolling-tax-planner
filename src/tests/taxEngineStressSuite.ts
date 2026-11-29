@@ -11,6 +11,7 @@ import type {
 import {
   createInitialBaselineState,
   normalizePlannerState,
+  reconcileDerivedPlannerState,
   rollWindowForward,
 } from '../engine/baseline';
 import {
@@ -26,6 +27,10 @@ import {
   formatRothIraGuardrailSummary,
 } from '../utils/personTax';
 import { ALL_SCHEDULE_ITEM_IDS, MASTER_SCHEDULE_CATALOG } from '../engine/scheduleCatalog';
+import {
+  evaluateReasonableCompFloor,
+  runGuardrailValidation,
+} from '../engine/validator';
 import { buildFilingFormsMap, buildFormsVerificationChecklist } from '../engine/formsMap';
 import {
   buildCpaHorizonSummary,
@@ -38,6 +43,7 @@ import {
   buildCpaProjectionCsv,
   calculatePnlBalanceSheet,
   createInitialPnlBalanceSheetState,
+  normalizePnlBalanceSheetState,
 } from '../engine/pnlBalanceSheet';
 import {
   computeProjectedJointMagi,
@@ -54,13 +60,17 @@ import {
   computeCadenceForecast,
 } from '../engine/cadenceEngine';
 import {
+  resolveResidencyForYear,
   setYearStateApportionmentOverride,
+  summarizeResidencyTimeline,
   updateYearStateApportionmentSplit,
 } from '../utils/setupHelpers';
 import { evaluateMathExpression } from '../utils/mathExpression';
 import {
   ALL_SCREENS_EXPORT_ORDER,
   buildAllScreensPdfFilename,
+  extractNodeText,
+  sanitizePdfText,
 } from '../utils/screenPdfExport';
 import { DEFAULT_PROFILE_SEED, isDefaultSeedSetup } from '../data/profiles';
 import {
@@ -82,6 +92,7 @@ import {
 } from '../engine/profileStore';
 import { calculateMarginalTaxSavings } from '../utils/marginalSavings';
 import { createDefaultPersonProfile } from '../utils/personTax';
+import { buildShadowTaxReturnWorkbook } from '../utils/shadowReturnExport';
 
 // ============================================================================
 // Types & Public Dev Verification Interface
@@ -4014,6 +4025,597 @@ function runPhase1BoundaryMatrix(failures: StressTestFailure[]): number {
         `High-W-2 §415(c)(1)(A) dollar cap check failed: total=${hi28.form_1040_out.employer_401k_total}, reason=${hi28.form_1040_out.employer_401k_cap_reason}, subLabel="${hi28Cell.subLabel}"`
       );
     }
+
+    // ------------------------------------------------------------------------
+    // V4 Audit Regression Checks:
+    // 1. Form 1040 Summary Waterfall reconciles exact Taxable Income (Line 15)
+    //    with Enhanced Senior Deduction (Sch 1-A, 2025-2028, sunset 2029+)
+    // ------------------------------------------------------------------------
+    for (const cy of origComp7) {
+      const f = cy.form_1040_out;
+      const waterfallTi = Math.max(
+        0,
+        f.adjusted_gross_income -
+          f.deduction_amount -
+          f.enhanced_senior_deduction_allowed -
+          f.qualified_business_income_deduction
+      );
+      if (waterfallTi !== f.taxable_income) {
+        push(
+          'Boundary B20',
+          cy.tax_year,
+          `V4 Form 1040 waterfall mismatch: AGI(${f.adjusted_gross_income}) - Ded(${f.deduction_amount}) - Senior(${f.enhanced_senior_deduction_allowed}) - QBI(${f.qualified_business_income_deduction}) = ${waterfallTi} !== TI(${f.taxable_income})`
+        );
+      }
+      if (cy.tax_year >= 2025 && cy.tax_year <= 2028 && f.enhanced_senior_deduction_allowed <= 0) {
+        push(
+          'Boundary B20',
+          cy.tax_year,
+          `V4 Enhanced Senior Deduction should be > 0 in ${cy.tax_year}, got ${f.enhanced_senior_deduction_allowed}`
+        );
+      }
+      if (cy.tax_year >= 2029 && f.enhanced_senior_deduction_allowed !== 0) {
+        push(
+          'Boundary B20',
+          cy.tax_year,
+          `V4 Enhanced Senior Deduction should sunset to 0 in ${cy.tax_year}, got ${f.enhanced_senior_deduction_allowed}`
+        );
+      }
+    }
+
+    // 2. Fresh Default 2026 P&L Sync + Pre-Sync Legacy Seed Migration + 3-Profile Isolation
+    const freshDefault = createInitialBaselineState();
+    const freshDefaultComp = calculateSixYearPlan(freshDefault.setup, freshDefault.years);
+    const fresh2025Comp = freshDefaultComp.find((c) => c.tax_year === 2025)!;
+    const fresh2026Comp = freshDefaultComp.find((c) => c.tax_year === 2026)!;
+    const freshPnl = freshDefault.pnl_balance_sheet!;
+    const freshPnlComputed = calculatePnlBalanceSheet(
+      freshPnl,
+      fresh2025Comp,
+      fresh2026Comp,
+      freshDefault.setup
+    );
+    const freshPnlRecon = computePnlVsHorizonReconciliation(
+      freshPnl,
+      freshPnlComputed,
+      freshDefaultComp,
+      freshDefault.setup
+    );
+    if (
+      !freshPnlRecon ||
+      !freshPnlRecon.isReconciled ||
+      freshPnlRecon.obiVariance !== 0 ||
+      freshPnlRecon.basisVariance !== 0 ||
+      freshPnlRecon.mismatchedLines.length !== 0
+    ) {
+      push(
+        'Boundary B20',
+        2026,
+        `V4 Fresh Default 2026 P&L sync failed: isReconciled=${freshPnlRecon?.isReconciled}, obiVar=${freshPnlRecon?.obiVariance}, basisVar=${freshPnlRecon?.basisVariance}, mismatches=${freshPnlRecon?.mismatchedLines.length}`
+      );
+    }
+
+    // Legacy pre-sync default seed (last_pushed_at === undefined) migrates seamlessly to synced 2026 values
+    const seedPnl = DEFAULT_PROFILE_SEED.default_pnl_2026;
+    const legacyRawPnl = JSON.parse(JSON.stringify(freshDefault.pnl_balance_sheet));
+    legacyRawPnl.last_pushed_at = undefined;
+    legacyRawPnl.pnl.ca_revenue = { ...seedPnl.pnl_fixed_lines.ca_revenue };
+    legacyRawPnl.pnl.sehi_medicare = { ...seedPnl.pnl_fixed_lines.sehi_medicare };
+    legacyRawPnl.pnl.payroll_taxes = { ...seedPnl.pnl_fixed_lines.payroll_taxes };
+    legacyRawPnl.balance_sheet.member_draws_ytd = seedPnl.balance_sheet.member_draws_ytd;
+    const fresh2026Rec = freshDefault.years.find((y) => y.tax_year === 2026)!;
+    const migratedPnl = normalizePnlBalanceSheetState(
+      legacyRawPnl,
+      fresh2026Rec,
+      freshDefault.setup
+    );
+    const migratedPnlComputed = calculatePnlBalanceSheet(
+      migratedPnl,
+      fresh2025Comp,
+      fresh2026Comp,
+      freshDefault.setup
+    );
+    const migratedRecon = computePnlVsHorizonReconciliation(
+      migratedPnl,
+      migratedPnlComputed,
+      freshDefaultComp,
+      freshDefault.setup
+    );
+    if (
+      !migratedRecon ||
+      !migratedRecon.isReconciled ||
+      migratedRecon.obiVariance !== 0 ||
+      migratedRecon.basisVariance !== 0
+    ) {
+      push(
+        'Boundary B20',
+        2026,
+        `V4 Legacy default P&L migration failed: isReconciled=${migratedRecon?.isReconciled}, obiVar=${migratedRecon?.obiVariance}, basisVar=${migratedRecon?.basisVariance}`
+      );
+    }
+
+    // Verify Website Sample & Blank User are NOT treated as default seed & do not inherit Bill & Debra 2026 seed
+    const sampleStateV4 = normalizePlannerState(buildFreshTestPersonaRecord().state);
+    const blankStateV4 = normalizePlannerState(buildFreshBlankUserRecord().state);
+    if (
+      isDefaultSeedSetup(sampleStateV4.setup) ||
+      isDefaultSeedSetup(blankStateV4.setup) ||
+      sampleStateV4.pnl_balance_sheet!.pnl.ca_revenue.ytd === freshPnl.pnl.ca_revenue.ytd ||
+      blankStateV4.pnl_balance_sheet!.pnl.ca_revenue.ytd !== 0
+    ) {
+      push(
+        'Boundary B20',
+        2026,
+        `V4 Profile isolation check failed for Website Sample / Blank User P&L seeding`
+      );
+    }
+
+    // 3. AZ 140NR Non-Resident 2030-2031 Proration, AZ Form 309 Residency Gate, and CA 540NR Alloc Ratio
+    const y26 = origComp7.find((c) => c.tax_year === 2026)!;
+    const y27 = origComp7.find((c) => c.tax_year === 2027)!;
+    const y30 = origComp7.find((c) => c.tax_year === 2030)!;
+    const y31 = origComp7.find((c) => c.tax_year === 2031)!;
+    const az26 = y26.state_filings_out.find((s) => s.state_code === 'AZ')!;
+    const az27 = y27.state_filings_out.find((s) => s.state_code === 'AZ')!;
+    const az30 = y30.state_filings_out.find((s) => s.state_code === 'AZ')!;
+    const az31 = y31.state_filings_out.find((s) => s.state_code === 'AZ')!;
+    const ca26 = y26.state_filings_out.find((s) => s.state_code === 'CA')!;
+    if (
+      az26.credit_for_taxes_paid_to_other_states !== 1090 ||
+      az27.credit_for_taxes_paid_to_other_states !== 0 ||
+      az30.credit_for_taxes_paid_to_other_states !== 0 ||
+      az31.credit_for_taxes_paid_to_other_states !== 0 ||
+      az30.state_personal_tax_liability !== 215 ||
+      az31.state_personal_tax_liability !== 238 ||
+      typeof ca26.state_alloc_ratio !== 'number' ||
+      ca26.state_alloc_ratio <= 0 ||
+      typeof y26.scorp_out.state_stock_basis_ending !== 'number'
+    ) {
+      push(
+        'Boundary B20',
+        2030,
+        `V4 AZ 140NR / Form 309 / CA 540NR audit check failed: az26_309=${az26.credit_for_taxes_paid_to_other_states}, az27_309=${az27.credit_for_taxes_paid_to_other_states}, az30_tax=${az30.state_personal_tax_liability}, az31_tax=${az31.state_personal_tax_liability}`
+      );
+    }
+
+    // ------------------------------------------------------------------
+    // V4 State & Export Consistency Checks (4 targeted audit items)
+    // ------------------------------------------------------------------
+    // 1. Sync scorp_1120s.operating_expenses to computed effective_operating_expenses on forecast years
+    const opexBase = normalizePlannerState(createInitialBaselineState());
+    const opexMutated = reconcileDerivedPlannerState({
+      ...opexBase,
+      setup: {
+        ...opexBase.setup,
+        assumptions: {
+          ...opexBase.setup.assumptions,
+          expense_ratio: 0.164,
+          opex_scaling_mode: 'revenue_proportional',
+        },
+      },
+      years: opexBase.years.map((yr) =>
+        yr.tax_year >= 2027 && yr.tax_year <= 2030
+          ? {
+              ...yr,
+              scorp_1120s: {
+                ...yr.scorp_1120s,
+                operating_expenses: 99999, // intentionally stale value
+                operating_expenses_override: null,
+              },
+            }
+          : yr.tax_year === 2031
+          ? {
+              ...yr,
+              scorp_1120s: {
+                ...yr.scorp_1120s,
+                operating_expenses: 25000,
+                operating_expenses_override: 25000, // explicit override must be respected
+              },
+            }
+          : yr
+      ),
+    });
+    const opexComp = calculateSixYearPlan(opexMutated.setup, opexMutated.years);
+    for (const yr of [2027, 2028, 2029, 2030]) {
+      const raw = opexMutated.years.find((y) => y.tax_year === yr)!;
+      const compYr = opexComp.find((c) => c.tax_year === yr)!;
+      const expectedOpex = Math.round(raw.scorp_1120s.gross_receipts_revenue * 0.164);
+      if (
+        raw.scorp_1120s.operating_expenses !== expectedOpex ||
+        raw.scorp_1120s.operating_expenses !== compYr.scorp_out.effective_operating_expenses
+      ) {
+        push(
+          'Boundary B20',
+          yr,
+          `Forecast operating_expenses JSON sync failed: stored=${raw.scorp_1120s.operating_expenses}, expected=${expectedOpex}, effective=${compYr.scorp_out.effective_operating_expenses}`
+        );
+      }
+    }
+    const raw31Opex = opexMutated.years.find((y) => y.tax_year === 2031)!;
+    if (raw31Opex.scorp_1120s.operating_expenses !== 25000 || raw31Opex.scorp_1120s.operating_expenses_override !== 25000) {
+      push(
+        'Boundary B20',
+        2031,
+        `Explicit operating_expenses_override was overwritten: stored=${raw31Opex.scorp_1120s.operating_expenses}, override=${raw31Opex.scorp_1120s.operating_expenses_override}`
+      );
+    }
+
+    // 2. Sync DBP termination-year rollover_amount to projected EOY Assets (respecting manual override)
+    const dbpWfBase = computeDbpActuarialWaterfall(opexBase.setup, opexBase.years);
+    const termRowBase = dbpWfBase.rows.find((r) => r.taxYear === 2027)!;
+    const raw27Roll = opexBase.years.find((y) => y.tax_year === 2027)!;
+    if (
+      raw27Roll.dbp_and_retirement.rollover_amount === 480000 ||
+      raw27Roll.dbp_and_retirement.rollover_amount !== Math.round(termRowBase.eoyAssets)
+    ) {
+      push(
+        'Boundary B20',
+        2027,
+        `DBP termination rollover_amount failed auto-sync: stored=${raw27Roll.dbp_and_retirement.rollover_amount}, expectedEoy=${Math.round(termRowBase.eoyAssets)}`
+      );
+    }
+    // Changing 2027 DBP contribution must auto-update rollover_amount when not overridden
+    const dbpEdited = reconcileDerivedPlannerState({
+      ...opexBase,
+      years: opexBase.years.map((yr) =>
+        yr.tax_year === 2027
+          ? {
+              ...yr,
+              dbp_and_retirement: {
+                ...yr.dbp_and_retirement,
+                dbp_actual_contribution: 90000,
+              },
+            }
+          : yr
+      ),
+    });
+    const dbpWfEdited = computeDbpActuarialWaterfall(dbpEdited.setup, dbpEdited.years);
+    const termRowEdited = dbpWfEdited.rows.find((r) => r.taxYear === 2027)!;
+    const raw27Edited = dbpEdited.years.find((y) => y.tax_year === 2027)!;
+    if (raw27Edited.dbp_and_retirement.rollover_amount !== Math.round(termRowEdited.eoyAssets)) {
+      push(
+        'Boundary B20',
+        2027,
+        `DBP rollover_amount did not re-sync after contribution change: stored=${raw27Edited.dbp_and_retirement.rollover_amount}, expected=${Math.round(termRowEdited.eoyAssets)}`
+      );
+    }
+    // Explicit manual override must be preserved across reconciliation and snapshot export/import
+    const dbpManualOverride = reconcileDerivedPlannerState({
+      ...opexBase,
+      years: opexBase.years.map((yr) =>
+        yr.tax_year === 2027
+          ? {
+              ...yr,
+              dbp_and_retirement: {
+                ...yr.dbp_and_retirement,
+                rollover_amount: 950000,
+                rollover_amount_override: true,
+              },
+            }
+          : yr
+      ),
+    });
+    const dbpOverrideSnap = parseAndValidateProfileSnapshot(
+      serializeSingleProfileBackup({
+        id: 'b20-dbp-override',
+        name: 'DBP Rollover Override',
+        entity_name: dbpManualOverride.setup.business_name || '',
+        entity_ein: dbpManualOverride.setup.business_ein || '',
+        notes: '',
+        created_at: '2026-01-01T00:00:00.000Z',
+        updated_at: '2026-01-01T00:00:00.000Z',
+        state: dbpManualOverride,
+      })
+    ).profiles[0].state;
+    const raw27Manual = dbpOverrideSnap.years.find((y) => y.tax_year === 2027)!;
+    if (
+      raw27Manual.dbp_and_retirement.rollover_amount !== 950000 ||
+      raw27Manual.dbp_and_retirement.rollover_amount_override !== true
+    ) {
+      push(
+        'Boundary B20',
+        2027,
+        `Manual DBP rollover_amount override lost on reconcile/snapshot: amount=${raw27Manual.dbp_and_retirement.rollover_amount}, override=${String(raw27Manual.dbp_and_retirement.rollover_amount_override)}`
+      );
+    }
+
+    // 3. Profile SS suspension sync & authoritative per-year Residency Timeline (across all 3 profiles)
+    const ssSuspState = reconcileDerivedPlannerState({
+      ...opexBase,
+      years: opexBase.years.map((yr) =>
+        yr.tax_year >= 2027 && yr.tax_year <= 2029
+          ? {
+              ...yr,
+              form_1040: {
+                ...yr.form_1040,
+                ss_bill_mode: 'suspended' as const,
+              },
+            }
+          : yr
+      ),
+    });
+    const primSsSynced = ssSuspState.setup.primary_profile?.social_security;
+    if (
+      !primSsSynced?.suspend_fra_to_70 ||
+      primSsSynced.suspend_start_year !== 2027 ||
+      primSsSynced.resume_age !== 70
+    ) {
+      push(
+        'Boundary B20',
+        2027,
+        `Profile SS suspension sync failed for 2027-2029 Horizon suspension: ${JSON.stringify(primSsSynced)}`
+      );
+    }
+    // Single-year suspension (2027 only) must pin sibling undefined years so 2028/2029 tax math stays invariant
+    const singleSuspInput: PlannerState = {
+      ...opexBase,
+      years: opexBase.years.map((yr) =>
+        yr.tax_year === 2027
+          ? { ...yr, form_1040: { ...yr.form_1040, ss_bill_mode: 'suspended' as const } }
+          : yr.tax_year === 2028 || yr.tax_year === 2029
+          ? { ...yr, form_1040: { ...yr.form_1040, ss_bill_mode: undefined } }
+          : yr
+      ),
+    };
+    const singleSuspBefore = calculateSixYearPlan(singleSuspInput.setup, singleSuspInput.years);
+    const singleSuspSynced = reconcileDerivedPlannerState(singleSuspInput);
+    const singleSuspAfter = calculateSixYearPlan(singleSuspSynced.setup, singleSuspSynced.years);
+    for (const yr of [2027, 2028, 2029, 2030]) {
+      const b = singleSuspBefore.find((c) => c.tax_year === yr)!.total_all_in_tax;
+      const a = singleSuspAfter.find((c) => c.tax_year === yr)!.total_all_in_tax;
+      if (a !== b) {
+        push(
+          'Boundary B20',
+          yr,
+          `Profile SS suspension sync altered sibling year tax: before=${b}, after=${a}`
+        );
+      }
+    }
+    // Clearing all Horizon suspensions resets suspend_fra_to_70 back to false
+    const clearedSuspState = reconcileDerivedPlannerState({
+      ...ssSuspState,
+      years: ssSuspState.years.map((yr) =>
+        yr.tax_year >= 2027 && yr.tax_year <= 2029
+          ? { ...yr, form_1040: { ...yr.form_1040, ss_bill_mode: 'on' as const } }
+          : yr
+      ),
+    });
+    if (clearedSuspState.setup.primary_profile?.social_security.suspend_fra_to_70 !== false) {
+      push(
+        'Boundary B20',
+        2027,
+        `Clearing Horizon SS suspensions failed to reset suspend_fra_to_70 to false`
+      );
+    }
+
+    // Residency timeline across Operating Support Services LLC (Bill & Debra), Website Sample, and Blank User
+    const defaultTimeline = summarizeResidencyTimeline(opexBase.years, opexBase.setup.home_state);
+    const res2026 = resolveResidencyForYear(opexBase.years, 2026, opexBase.setup.home_state);
+    const res2027 = resolveResidencyForYear(opexBase.years, 2027, opexBase.setup.home_state);
+    const sampleProfileRec = buildFreshTestPersonaRecord();
+    const blankProfileRec = buildFreshBlankUserRecord();
+    const sampleTimeline = summarizeResidencyTimeline(
+      sampleProfileRec.state.years,
+      sampleProfileRec.state.setup.home_state
+    );
+    const blankTimeline = summarizeResidencyTimeline(
+      blankProfileRec.state.years,
+      blankProfileRec.state.setup.home_state
+    );
+    if (
+      !defaultTimeline.hasResidencyTransition ||
+      !res2026.isPartYear ||
+      res2026.residentStates[0] !== 'CA' ||
+      res2026.residentStates[1] !== 'WA' ||
+      res2026.primaryResidentState !== 'WA' ||
+      res2027.primaryResidentState !== 'WA' ||
+      !defaultTimeline.summaryText.includes('WA (0% tax)') ||
+      sampleTimeline.hasResidencyTransition ||
+      sampleTimeline.latestResidentState !== 'TX' ||
+      blankTimeline.hasResidencyTransition
+    ) {
+      push(
+        'Boundary B20',
+        2026,
+        `Residency timeline isolation/resolution check failed: default="${defaultTimeline.summaryText}", sample="${sampleTimeline.summaryText}", blank="${blankTimeline.summaryText}"`
+      );
+    }
+
+    // 4. Clean horizontal PDF formatting for DBP Actuarial Formula Chain
+    const makeMockText = (text: string): Node =>
+      ({ nodeType: 3, textContent: text } as unknown as Node);
+    const makeMockEl = (
+      tag: string,
+      attrs: Record<string, string>,
+      children: Node[]
+    ): Node =>
+      ({
+        nodeType: 1,
+        tagName: tag.toUpperCase(),
+        className: attrs.class ?? '',
+        childNodes: children,
+        getAttribute: (name: string) => (name in attrs ? attrs[name] : null),
+        matches: () => false,
+      } as unknown as Node);
+
+    const mockFormulaChain = makeMockEl(
+      'div',
+      {
+        class: 'flex flex-wrap items-center gap-2 text-[11px]',
+        'data-pdf-flow': 'inline',
+      },
+      [
+        makeMockEl('div', { class: 'px-2 py-1', 'data-pdf-inline': 'true' }, [
+          makeMockEl('span', {}, [makeMockText('Horizon W-2')]),
+          makeMockText(' '),
+          makeMockEl('span', {}, [makeMockText('$150,000')]),
+        ]),
+        makeMockEl('span', { 'data-pdf-text': '->' }, [
+          makeMockEl('svg', { 'aria-hidden': 'true' }, []),
+        ]),
+        makeMockEl('div', { class: 'px-2 py-1', 'data-pdf-inline': 'true' }, [
+          makeMockEl('span', {}, [makeMockText('High-3')]),
+          makeMockText(' '),
+          makeMockEl('span', {}, [makeMockText('$125,000')]),
+        ]),
+        makeMockEl('span', { 'data-pdf-text': '->' }, [
+          makeMockEl('svg', { 'aria-hidden': 'true' }, []),
+        ]),
+        makeMockEl('div', { class: 'px-2 py-1', 'data-pdf-inline': 'true' }, [
+          makeMockEl('span', {}, [makeMockText('415(b) Lump Sum')]),
+          makeMockText(' '),
+          makeMockEl('span', {}, [makeMockText('$1,059,508')]),
+        ]),
+      ]
+    );
+    const extractedChain = sanitizePdfText(extractNodeText(mockFormulaChain));
+    if (
+      extractedChain.includes('\n') ||
+      !extractedChain.includes('Horizon W-2 $150,000 -> High-3 $125,000 -> 415(b) Lump Sum $1,059,508')
+    ) {
+      push(
+        'Boundary B20',
+        2027,
+        `PDF DBP formula chain did not extract cleanly on a single horizontal line: "${extractedChain}"`
+      );
+    }
+
+    // ------------------------------------------------------------------
+    // V5-01: Total W-2 Compensation Reasonable-Comp Floor Sub-Label Parity
+    // ------------------------------------------------------------------
+    const w2Row = MASTER_SCHEDULE_CATALOG.find((r) => r.id === 'total_w2_comp')!;
+    const v5Base = normalizePlannerState(createInitialBaselineState());
+    const v5Comp = calculateSixYearPlan(v5Base.setup, v5Base.years);
+    const v5Issues = runGuardrailValidation(v5Base.setup, v5Base.years, v5Comp);
+
+    // 2025 locked actuals must omit forecast floor sub-label
+    const w2Cell25 = w2Row.computeCell(v5Comp[0], 0, v5Comp, v5Base.setup);
+    if (w2Cell25.subLabel !== undefined) {
+      push(
+        'Boundary B20',
+        2025,
+        `V5-01: Locked 2025 Total W-2 Compensation should not show forecast floor sub-label, got "${w2Cell25.subLabel}"`
+      );
+    }
+
+    // 2026-2031 forecast years must match runGuardrailValidation() 100%
+    for (let idx = 1; idx < v5Comp.length; idx++) {
+      const cy = v5Comp[idx];
+      const cell = w2Row.computeCell(cy, idx, v5Comp, v5Base.setup);
+      const evalFloor = evaluateReasonableCompFloor(
+        cy.scorp_in.officer_w2_wages,
+        cy.scorp_out.ordinary_business_income_1120s
+      );
+      const hasLowAlert = v5Issues.some(
+        (i) => i.tax_year === cy.tax_year && i.rule_id === 'low_reasonable_comp'
+      );
+      const hasMissingAlert = v5Issues.some(
+        (i) => i.tax_year === cy.tax_year && i.rule_id === 'scorp_missing_officer_w2'
+      );
+      if (
+        !cell.subLabel ||
+        !cell.detailTooltip ||
+        (hasLowAlert && (cell.subTone !== 'warning' || !cell.subLabel.includes('-$'))) ||
+        (!hasLowAlert && !hasMissingAlert && cell.subTone !== 'positive' && cell.subTone !== 'neutral') ||
+        (evalFloor.status === 'above_floor' && !cell.subLabel.includes('+$'))
+      ) {
+        push(
+          'Boundary B20',
+          cy.tax_year,
+          `V5-01 W-2 floor sub-label mismatch vs guardrail: sub="${cell.subLabel}", tone=${cell.subTone}, hasLowAlert=${hasLowAlert}, status=${evalFloor.status}`
+        );
+      }
+    }
+
+    // Dynamic update: raising 2028 W-2 from $48,000 -> $54,000 clears BOTH guardrail & warning sub-label
+    const v5RaisedYears = v5Base.years.map((yr) =>
+      yr.tax_year === 2028
+        ? {
+            ...yr,
+            scorp_1120s: {
+              ...yr.scorp_1120s,
+              bill_w2_wages: 30000,
+              debra_w2_wages: 24000,
+              officer_w2_wages: 54000,
+            },
+          }
+        : yr
+    );
+    const v5RaisedComp = calculateSixYearPlan(v5Base.setup, v5RaisedYears);
+    const v5RaisedIssues = runGuardrailValidation(v5Base.setup, v5RaisedYears, v5RaisedComp);
+    const idx28 = v5RaisedComp.findIndex((c) => c.tax_year === 2028);
+    const w2Cell28Raised = w2Row.computeCell(v5RaisedComp[idx28], idx28, v5RaisedComp, v5Base.setup);
+    const stillFlagged28 = v5RaisedIssues.some(
+      (i) => i.tax_year === 2028 && i.rule_id === 'low_reasonable_comp'
+    );
+    if (stillFlagged28 || w2Cell28Raised.subTone !== 'positive' || !w2Cell28Raised.subLabel?.includes('+$')) {
+      push(
+        'Boundary B20',
+        2028,
+        `V5-01 dynamic W-2 raise failed to clear warning: stillFlagged=${stillFlagged28}, sub="${w2Cell28Raised.subLabel}", tone=${w2Cell28Raised.subTone}`
+      );
+    }
+
+    // Zero W-2 with positive OBI -> danger state matching scorp_missing_officer_w2
+    const v5ZeroW2Years = v5Base.years.map((yr) =>
+      yr.tax_year === 2028
+        ? {
+            ...yr,
+            scorp_1120s: {
+              ...yr.scorp_1120s,
+              bill_w2_wages: 0,
+              debra_w2_wages: 0,
+              officer_w2_wages: 0,
+            },
+          }
+        : yr
+    );
+    const v5ZeroComp = calculateSixYearPlan(v5Base.setup, v5ZeroW2Years);
+    const v5ZeroIssues = runGuardrailValidation(v5Base.setup, v5ZeroW2Years, v5ZeroComp);
+    const w2Cell28Zero = w2Row.computeCell(v5ZeroComp[idx28], idx28, v5ZeroComp, v5Base.setup);
+    const hasZeroAlert28 = v5ZeroIssues.some(
+      (i) => i.tax_year === 2028 && i.rule_id === 'scorp_missing_officer_w2'
+    );
+    if (!hasZeroAlert28 || w2Cell28Zero.subTone !== 'danger') {
+      push(
+        'Boundary B20',
+        2028,
+        `V5-01 $0 W-2 danger parity failed: hasAlert=${hasZeroAlert28}, tone=${w2Cell28Zero.subTone}, sub="${w2Cell28Zero.subLabel}"`
+      );
+    }
+
+    // Profile isolation: Website Sample shows positive headroom in forecast years; Blank User shows none
+    const sampleCompV5 = calculateSixYearPlan(
+      sampleProfileRec.state.setup,
+      sampleProfileRec.state.years
+    );
+    const sampleW2Cell26 = w2Row.computeCell(
+      sampleCompV5[1],
+      1,
+      sampleCompV5,
+      sampleProfileRec.state.setup
+    );
+    const blankCompV5 = calculateSixYearPlan(
+      blankProfileRec.state.setup,
+      blankProfileRec.state.years
+    );
+    const blankW2Cell26 = w2Row.computeCell(
+      blankCompV5[1],
+      1,
+      blankCompV5,
+      blankProfileRec.state.setup
+    );
+    if (
+      sampleW2Cell26.subTone !== 'positive' ||
+      !sampleW2Cell26.subLabel?.includes('+$') ||
+      blankW2Cell26.subLabel !== undefined
+    ) {
+      push(
+        'Boundary B20',
+        2026,
+        `V5-01 profile isolation failed: sample="${sampleW2Cell26.subLabel}" (${sampleW2Cell26.subTone}), blank="${String(blankW2Cell26.subLabel)}"`
+      );
+    }
   });
 
   return count;
@@ -4157,6 +4759,200 @@ export function runTaxEngineStressSuite(): StressSuiteReport {
   };
 }
 
+/**
+ * Async Shadow Tax Return Excel Workbook parity & pinned-row verification.
+ * Validates 2025 16/16 EXACT TIE, pinned rows, 2026 PTE-OFF/ON, 2027-2031 WA-resident parity,
+ * and edge-case federal/state formula parity (SEHI W-2 cap, tax-exempt interest MAGI,
+ * §199A W-2 phase-in, terminated DBP guard, and CA stock basis carryforward).
+ */
+export async function runShadowReturnAuditChecks(): Promise<string[]> {
+  const errors: string[] = [];
+  const numVal = (cell: { result?: unknown; value?: unknown }): number => {
+    if (typeof cell.result === 'number') return cell.result;
+    if (typeof cell.value === 'number') return cell.value;
+    if (
+      cell.value &&
+      typeof cell.value === 'object' &&
+      'result' in cell.value &&
+      typeof (cell.value as { result?: unknown }).result === 'number'
+    ) {
+      return (cell.value as { result: number }).result;
+    }
+    return NaN;
+  };
+  const strVal = (cell: { result?: unknown; value?: unknown }): string => {
+    if (typeof cell.result === 'string') return cell.result;
+    if (typeof cell.value === 'string') return cell.value;
+    if (
+      cell.value &&
+      typeof cell.value === 'object' &&
+      'result' in cell.value &&
+      typeof (cell.value as { result?: unknown }).result === 'string'
+    ) {
+      return (cell.value as { result: string }).result;
+    }
+    return String(cell.value ?? '');
+  };
+  const formulaStr = (cell: { formula?: string; value?: unknown }): string => {
+    if (typeof cell.formula === 'string') return cell.formula;
+    if (
+      cell.value &&
+      typeof cell.value === 'object' &&
+      'formula' in cell.value &&
+      typeof (cell.value as { formula?: unknown }).formula === 'string'
+    ) {
+      return (cell.value as { formula: string }).formula;
+    }
+    return '';
+  };
+
+  const baseState = normalizePlannerState(createInitialBaselineState());
+  const baseComp = calculateSixYearPlan(baseState.setup, baseState.years);
+
+  // 1. 2026 PTE-OFF + Pinned Row Integrity + 2025 16/16 EXACT TIE
+  const wb26 = await buildShadowTaxReturnWorkbook({
+    setup: baseState.setup,
+    years: baseState.years,
+    computed: baseComp,
+    selectedYear: 2026,
+    pnlState: baseState.pnl_balance_sheet,
+  });
+  const wsInputs26 = wb26.getWorksheet('Inputs')!;
+  const wsState26 = wb26.getWorksheet('AZ 140NR & CA 540')!;
+  const wsDash26 = wb26.getWorksheet('Dashboard & Variance')!;
+
+  if (wsInputs26.getCell('A64').value !== 'D15') {
+    errors.push(`Pinned Inputs!Row 64 drifted: got ${String(wsInputs26.getCell('A64').value)}`);
+  }
+  if (!formulaStr(wsState26.getCell('C22')).includes('+Inputs!C64')) {
+    errors.push(`Pinned AZ 140NR & CA 540!C22 missing +Inputs!C64: ${formulaStr(wsState26.getCell('C22'))}`);
+  }
+  if (!strVal(wsDash26.getCell('A36')).includes('DISCLAIMER')) {
+    errors.push(`Pinned Dashboard & Variance!A36 missing DISCLAIMER header`);
+  }
+  if (!strVal(wsDash26.getCell('F22')).includes('16 / 16 EXACT TIE')) {
+    errors.push(`2025 Shadow Return Tie-Out failed: got "${strVal(wsDash26.getCell('F22'))}"`);
+  }
+
+  // 2. 2026-2031 PTE-OFF parity against taxEngine.ts
+  for (const yr of [2026, 2027, 2028, 2029, 2030, 2031]) {
+    const wb =
+      yr === 2026
+        ? wb26
+        : await buildShadowTaxReturnWorkbook({
+            setup: baseState.setup,
+            years: baseState.years,
+            computed: baseComp,
+            selectedYear: yr,
+            pnlState: baseState.pnl_balance_sheet,
+          });
+    const cy = baseComp.find((c) => c.tax_year === yr)!;
+    const ws1040 = wb.getWorksheet('1040 (Fed Personal)')!;
+    const wsSt = wb.getWorksheet('AZ 140NR & CA 540')!;
+    const caEng = cy.state_filings_out.find((s) => s.state_code === 'CA')?.state_personal_tax_liability ?? 0;
+    const azEng = cy.state_filings_out.find((s) => s.state_code === 'AZ')?.state_personal_tax_liability ?? 0;
+    const f309Eng = cy.state_filings_out.find((s) => s.state_code === 'AZ')?.credit_for_taxes_paid_to_other_states ?? 0;
+
+    if (numVal(ws1040.getCell('D16')) !== cy.form_1040_out.adjusted_gross_income) {
+      errors.push(`${yr} Shadow AGI mismatch: xl=${numVal(ws1040.getCell('D16'))} vs eng=${cy.form_1040_out.adjusted_gross_income}`);
+    }
+    if (numVal(ws1040.getCell('D21')) !== cy.form_1040_out.taxable_income) {
+      errors.push(`${yr} Shadow TI mismatch: xl=${numVal(ws1040.getCell('D21'))} vs eng=${cy.form_1040_out.taxable_income}`);
+    }
+    if (numVal(ws1040.getCell('D24')) !== cy.form_1040_out.federal_income_tax) {
+      errors.push(`${yr} Shadow FedTax mismatch: xl=${numVal(ws1040.getCell('D24'))} vs eng=${cy.form_1040_out.federal_income_tax}`);
+    }
+    if (Math.abs(numVal(wsSt.getCell('D31')) - caEng) > 1) {
+      errors.push(`${yr} Shadow CA Tax mismatch: xl=${numVal(wsSt.getCell('D31'))} vs eng=${caEng}`);
+    }
+    if (numVal(wsSt.getCell('D14')) !== azEng) {
+      errors.push(`${yr} Shadow AZ Net Tax mismatch: xl=${numVal(wsSt.getCell('D14'))} vs eng=${azEng}`);
+    }
+    if (numVal(wsSt.getCell('D12')) !== f309Eng) {
+      errors.push(`${yr} Shadow AZ Form 309 mismatch: xl=${numVal(wsSt.getCell('D12'))} vs eng=${f309Eng}`);
+    }
+  }
+
+  // 3. 2026 PTE-ON parity (CA + AZ PTE elected) + 2027 CA stock basis carryforward
+  const pteState: PlannerState = JSON.parse(JSON.stringify(baseState));
+  const y26Rec = pteState.years.find((y) => y.tax_year === 2026)!;
+  y26Rec.state_filings.forEach((s) => {
+    if (s.state_code === 'CA' || s.state_code === 'AZ') s.state_pte_elected = true;
+  });
+  const pteComp = calculateSixYearPlan(pteState.setup, pteState.years);
+  const wb26Pte = await buildShadowTaxReturnWorkbook({
+    setup: pteState.setup,
+    years: pteState.years,
+    computed: pteComp,
+    selectedYear: 2026,
+    pnlState: pteState.pnl_balance_sheet,
+  });
+  const cy26Pte = pteComp.find((c) => c.tax_year === 2026)!;
+  const ws1040Pte = wb26Pte.getWorksheet('1040 (Fed Personal)')!;
+  const wsStPte = wb26Pte.getWorksheet('AZ 140NR & CA 540')!;
+  if (
+    numVal(ws1040Pte.getCell('D16')) !== cy26Pte.form_1040_out.adjusted_gross_income ||
+    numVal(ws1040Pte.getCell('D24')) !== cy26Pte.form_1040_out.federal_income_tax ||
+    numVal(wsStPte.getCell('D12')) !== (cy26Pte.state_filings_out.find((s) => s.state_code === 'AZ')?.credit_for_taxes_paid_to_other_states ?? 0)
+  ) {
+    errors.push(`2026 PTE-ON Shadow Return parity mismatch`);
+  }
+
+  // Verify 2027 CA beginning stock basis carries forward from 2026 state_stock_basis_ending
+  const wb27AfterPte = await buildShadowTaxReturnWorkbook({
+    setup: pteState.setup,
+    years: pteState.years,
+    computed: pteComp,
+    selectedYear: 2027,
+    pnlState: pteState.pnl_balance_sheet,
+  });
+  const wsIn27 = wb27AfterPte.getWorksheet('Inputs')!;
+  const expectedCaBeg27 = cy26Pte.scorp_out.state_stock_basis_ending ?? 0;
+  if (numVal(wsIn27.getCell('D46')) !== expectedCaBeg27) {
+    errors.push(`2027 CA beginning stock basis carryforward mismatch: xl=${numVal(wsIn27.getCell('D46'))} vs eng=${expectedCaBeg27}`);
+  }
+
+  // 4. Edge-case federal parity: SEHI > W-2 cap, tax-exempt interest MAGI, §199A W-2 phase-in, terminated DBP guard
+  const edgeState: PlannerState = JSON.parse(JSON.stringify(baseState));
+  const y28Edge = edgeState.years.find((y) => y.tax_year === 2028)!;
+  y28Edge.scorp_1120s.ca_revenue = 500000;
+  y28Edge.scorp_1120s.az_revenue = 220000;
+  y28Edge.scorp_1120s.bill_w2_wages = 8000;
+  y28Edge.scorp_1120s.debra_w2_wages = 0;
+  y28Edge.form_1040.health_insurance_premiums = 20000; // exceeds W-2 Box 5 ($8,000)
+  y28Edge.dbp_and_retirement.dbp_status = 'terminated';
+  y28Edge.dbp_and_retirement.dbp_actual_contribution = 55000; // stale residual should be ignored
+  y28Edge.form_1040.tax_exempt_interest = 30000; // must enter MAGI for Senior Deduction & NIIT
+  const edgeComp = calculateSixYearPlan(edgeState.setup, edgeState.years);
+  const cy28Edge = edgeComp.find((c) => c.tax_year === 2028)!;
+  const wb28Edge = await buildShadowTaxReturnWorkbook({
+    setup: edgeState.setup,
+    years: edgeState.years,
+    computed: edgeComp,
+    selectedYear: 2028,
+    pnlState: edgeState.pnl_balance_sheet,
+  });
+  const ws1040Edge = wb28Edge.getWorksheet('1040 (Fed Personal)')!;
+  const wsInEdge = wb28Edge.getWorksheet('Inputs')!;
+  if (numVal(wsInEdge.getCell('D20')) !== 0) {
+    errors.push(`Terminated DBP residual not zeroed in Shadow Inputs!D20: got ${numVal(wsInEdge.getCell('D20'))}`);
+  }
+  if (numVal(ws1040Edge.getCell('D15')) !== cy28Edge.form_1040_out.sehi_medicare_deduction) {
+    errors.push(`Edge SEHI W-2 cap mismatch: xl=${numVal(ws1040Edge.getCell('D15'))} vs eng=${cy28Edge.form_1040_out.sehi_medicare_deduction}`);
+  }
+  if (numVal(ws1040Edge.getCell('D31')) !== cy28Edge.form_1040_out.adjusted_gross_income + 30000) {
+    errors.push(`Edge MAGI tax-exempt interest mismatch: xl=${numVal(ws1040Edge.getCell('D31'))} vs exp=${cy28Edge.form_1040_out.adjusted_gross_income + 30000}`);
+  }
+  if (numVal(ws1040Edge.getCell('D20')) !== cy28Edge.form_1040_out.qualified_business_income_deduction) {
+    errors.push(`Edge §199A W-2 phase-in QBI mismatch: xl=${numVal(ws1040Edge.getCell('D20'))} vs eng=${cy28Edge.form_1040_out.qualified_business_income_deduction}`);
+  }
+  if (numVal(ws1040Edge.getCell('D23')) !== cy28Edge.form_1040_out.niit_tax) {
+    errors.push(`Edge NIIT MAGI mismatch: xl=${numVal(ws1040Edge.getCell('D23'))} vs eng=${cy28Edge.form_1040_out.niit_tax}`);
+  }
+
+  return errors;
+}
+
 // Auto-execute when run directly via `npx tsx src/tests/taxEngineStressSuite.ts` or `npm test`
 const isDirectCliRun =
   typeof process !== 'undefined' &&
@@ -4164,29 +4960,38 @@ const isDirectCliRun =
   process.argv.some((arg) => arg.includes('taxEngineStressSuite'));
 
 if (isDirectCliRun) {
-  const report = runTaxEngineStressSuite();
-  console.log('========================================================================');
-  console.log(`TAX ENGINE QA & STRESS-TEST SUITE (Seed=${report.seed})`);
-  console.log(
-    `Result: ${report.passedCases}/${report.totalCases} PASSED | ${report.failedCases} FAILED | ${report.durationMs}ms`
-  );
-  console.log('========================================================================');
-
-  if (report.failures.length > 0) {
-    console.log('\nFAILED CASES SUMMARY TABLE:');
-    console.table(
-      report.failures.map((f) => ({
-        Case: f.caseId,
-        Phase: f.phase,
-        Year: f.year,
-        Invariant: f.invariant,
-        Detail: f.detail,
-        Inputs: f.inputSummary,
-      }))
+  (async () => {
+    const report = runTaxEngineStressSuite();
+    const shadowErrors = await runShadowReturnAuditChecks();
+    console.log('========================================================================');
+    console.log(`TAX ENGINE QA & STRESS-TEST SUITE (Seed=${report.seed})`);
+    console.log(
+      `Result: ${report.passedCases}/${report.totalCases} PASSED | ${report.failedCases} FAILED | Shadow Excel Checks: ${shadowErrors.length === 0 ? 'PASSED' : `${shadowErrors.length} FAILED`} | ${report.durationMs}ms`
     );
-    process.exit(1);
-  } else {
-    console.log('ALL 195/195 CASES PASSED ALL 6 UNIVERSAL INVARIANTS WITH ZERO FAILURES.');
-    process.exit(0);
-  }
+    console.log('========================================================================');
+
+    if (report.failures.length > 0 || shadowErrors.length > 0) {
+      if (report.failures.length > 0) {
+        console.log('\nFAILED CASES SUMMARY TABLE:');
+        console.table(
+          report.failures.map((f) => ({
+            Case: f.caseId,
+            Phase: f.phase,
+            Year: f.year,
+            Invariant: f.invariant,
+            Detail: f.detail,
+            Inputs: f.inputSummary,
+          }))
+        );
+      }
+      if (shadowErrors.length > 0) {
+        console.log('\nSHADOW RETURN EXCEL AUDIT FAILURES:');
+        shadowErrors.forEach((e) => console.error(` - ${e}`));
+      }
+      process.exit(1);
+    } else {
+      console.log('ALL 195/195 CASES + SHADOW RETURN EXCEL AUDIT CHECKS PASSED WITH ZERO FAILURES.');
+      process.exit(0);
+    }
+  })();
 }

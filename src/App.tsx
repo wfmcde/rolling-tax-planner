@@ -272,12 +272,42 @@ export function App() {
       const apportionmentChanged =
         JSON.stringify(prev.setup.state_revenue_apportionment ?? null) !==
         JSON.stringify(nextSetup.state_revenue_apportionment ?? null);
+      const primarySsSuspChanged =
+        Boolean(prev.setup.primary_profile?.social_security?.suspend_fra_to_70) !==
+          Boolean(nextSetup.primary_profile?.social_security?.suspend_fra_to_70) ||
+        (prev.setup.primary_profile?.social_security?.suspend_start_year ?? null) !==
+          (nextSetup.primary_profile?.social_security?.suspend_start_year ?? null) ||
+        (prev.setup.primary_profile?.social_security?.resume_age ?? 70) !==
+          (nextSetup.primary_profile?.social_security?.resume_age ?? 70);
+      const spouseSsSuspChanged =
+        Boolean(prev.setup.spouse_profile?.social_security?.suspend_fra_to_70) !==
+          Boolean(nextSetup.spouse_profile?.social_security?.suspend_fra_to_70) ||
+        (prev.setup.spouse_profile?.social_security?.suspend_start_year ?? null) !==
+          (nextSetup.spouse_profile?.social_security?.suspend_start_year ?? null) ||
+        (prev.setup.spouse_profile?.social_security?.resume_age ?? 70) !==
+          (nextSetup.spouse_profile?.social_security?.resume_age ?? 70);
+
+      const alignYearSsModes = (yearsList: TaxYearRecord[]): TaxYearRecord[] => {
+        if (!primarySsSuspChanged && !spouseSsSuspChanged) return yearsList;
+        return yearsList.map((yr) => {
+          if (yr.is_locked_actuals || yr.tax_year < nextSetup.current_tax_year) return yr;
+          return {
+            ...yr,
+            form_1040: {
+              ...yr.form_1040,
+              ...(primarySsSuspChanged ? { ss_bill_mode: undefined } : {}),
+              ...(spouseSsSuspChanged ? { ss_debra_mode: undefined } : {}),
+            },
+          };
+        });
+      };
 
       if (!termChanged && !businessChanged && !statesChanged && !apportionmentChanged) {
-        return {
+        return reconcileDerivedPlannerState({
           ...prev,
           setup: nextSetup,
-        };
+          years: alignYearSsModes(prev.years),
+        });
       }
 
       const prevHomeState = (prev.setup.home_state ?? '').trim().toUpperCase();
@@ -327,7 +357,7 @@ export function App() {
         prev.years.find((y) => y.dbp_and_retirement.dbp_max_deductible_contribution > 0)
           ?.dbp_and_retirement.dbp_max_deductible_contribution ?? referenceDbpContrib;
 
-      const updatedYears = prev.years.map((yr) => {
+      const updatedYears = alignYearSsModes(prev.years).map((yr) => {
         let nextYr = yr;
 
         if (businessChanged) {
@@ -452,6 +482,7 @@ export function App() {
               ),
               dbp_actual_contribution: restoredContrib,
               rollover_amount: 0,
+              rollover_amount_override: false,
               rollover_source_type: 'None',
             },
           };
@@ -467,6 +498,7 @@ export function App() {
               dbp_max_deductible_contribution: 0,
               dbp_actual_contribution: 0,
               rollover_amount: 0,
+              rollover_amount_override: false,
               rollover_source_type: 'None',
             },
           };
@@ -490,6 +522,7 @@ export function App() {
               ),
               dbp_actual_contribution: termContrib,
               rollover_amount: nextYr.dbp_and_retirement.rollover_amount,
+              rollover_amount_override: false,
               rollover_source_type: 'Defined Benefit Plan Termination',
             },
           };
@@ -511,6 +544,7 @@ export function App() {
             ),
             dbp_actual_contribution: activeContrib,
             rollover_amount: 0,
+            rollover_amount_override: false,
             rollover_source_type: 'None',
           },
         };
@@ -2387,6 +2421,7 @@ export function App() {
           {activeTab === 'setup' && (
             <SetupView
               setup={state.setup}
+              years={state.years}
               workspaceMode={workspaceMode}
               onSwitchWorkspaceMode={handleSwitchWorkspaceMode}
               onResetSandboxMode={handleResetSandboxMode}
@@ -2452,11 +2487,13 @@ export function App() {
               onUpdateYear={handleUpdateYear}
               onUpdateSetup={handleUpdateSetup}
               onApplyPresetState={(nextSetup, nextYears) =>
-                setState((prev) => ({
-                  ...prev,
-                  setup: nextSetup,
-                  years: nextYears,
-                }))
+                setState((prev) =>
+                  reconcileDerivedPlannerState({
+                    ...prev,
+                    setup: nextSetup,
+                    years: nextYears,
+                  })
+                )
               }
             />
           )}
@@ -2657,6 +2694,7 @@ export function App() {
                   {tabId === 'setup' && (
                     <SetupView
                       setup={state.setup}
+                      years={state.years}
                       workspaceMode={workspaceMode}
                       onSwitchWorkspaceMode={noop}
                       onResetSandboxMode={noop}

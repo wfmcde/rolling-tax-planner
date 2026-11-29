@@ -694,3 +694,118 @@ export function formatRothIraGuardrailSummary(
     }
   }
 }
+
+export interface SsYearModeSnapshot {
+  tax_year: number;
+  is_locked_actuals: boolean;
+  explicitMode?: 'on' | 'suspended' | 'off';
+  computedMode: 'on' | 'suspended' | 'off';
+}
+
+export interface SyncedPersonSsProfileResult {
+  profile: PersonProfile;
+  changed: boolean;
+  /** Years whose undefined explicit mode should be pinned to their current computed mode so flipping suspend_fra_to_70 never alters sibling years */
+  pinUndefinedYears: Record<number, 'on' | 'suspended' | 'off'>;
+}
+
+/**
+ * Synchronizes a taxpayer's profile-level Social Security suspension metadata
+ * (`suspend_fra_to_70`, `suspend_start_year`, `resume_age`) with the effective
+ * per-year Horizon `ss_*_mode` states so Setup, Horizon, and exported JSON
+ * never drift out of sync while leaving tax calculations 100% invariant.
+ */
+export function syncPersonSsProfileFromYears(
+  profile: PersonProfile | undefined,
+  fallbackBirthYear: number | null,
+  yearSnapshots: SsYearModeSnapshot[],
+  currentTaxYear: number
+): SyncedPersonSsProfileResult | null {
+  if (!profile) return null;
+  const ss = profile.social_security;
+  const parsedDob = parseBirthDate(profile.birth_date);
+  const birthYear = parsedDob?.year ?? fallbackBirthYear;
+  if (birthYear === null || !Number.isFinite(birthYear)) {
+    return { profile, changed: false, pinUndefinedYears: {} };
+  }
+
+  const age70Year = birthYear + 70;
+  const unlockedFuture = yearSnapshots
+    .filter((y) => !y.is_locked_actuals && y.tax_year >= currentTaxYear)
+    .sort((a, b) => a.tax_year - b.tax_year);
+
+  const pre70Suspended = unlockedFuture.filter(
+    (y) => y.tax_year < age70Year && y.computedMode === 'suspended'
+  );
+
+  let nextSuspendFlag = ss.suspend_fra_to_70;
+  let nextSuspendStart = ss.suspend_start_year;
+  let nextResumeAge = ss.resume_age || 70;
+  const pinUndefinedYears: Record<number, 'on' | 'suspended' | 'off'> = {};
+
+  if (pre70Suspended.length > 0) {
+    const firstSuspYear = pre70Suspended[0].tax_year;
+    const resumeRow = unlockedFuture.find(
+      (y) => y.tax_year > firstSuspYear && y.computedMode === 'on'
+    );
+    const derivedResumeAge =
+      resumeRow && resumeRow.tax_year < age70Year
+        ? Math.min(70, Math.max(68, resumeRow.tax_year - birthYear))
+        : 70;
+
+    nextSuspendFlag = true;
+    nextSuspendStart = firstSuspYear;
+    nextResumeAge = derivedResumeAge;
+
+    // If flipping suspend_fra_to_70 from false -> true (or widening the window), pin any
+    // non-suspended year in [firstSuspYear, resumeYear) whose explicit mode was undefined
+    // so re-running the tax engine never unintentionally suspends that sibling year.
+    const nextResumeYear = birthYear + nextResumeAge;
+    for (const row of unlockedFuture) {
+      if (
+        row.tax_year >= firstSuspYear &&
+        row.tax_year < nextResumeYear &&
+        row.explicitMode === undefined &&
+        row.computedMode !== 'suspended'
+      ) {
+        pinUndefinedYears[row.tax_year] = row.computedMode;
+      }
+    }
+  } else {
+    // No pre-Age-70 years are actually suspended; clear stale suspend_fra_to_70 flag if
+    // the forecast window covers FRA..Age-69 years and none of them are suspended.
+    const fraInfo = calculateFraInfo(profile.birth_date);
+    const fraYear = fraInfo ? fraInfo.fraYear : birthYear + 67;
+    const hasPre70Window = unlockedFuture.some(
+      (y) => y.tax_year >= fraYear && y.tax_year < age70Year
+    );
+    if (hasPre70Window && ss.suspend_fra_to_70) {
+      nextSuspendFlag = false;
+      nextSuspendStart = null;
+    }
+  }
+
+  const changed =
+    nextSuspendFlag !== ss.suspend_fra_to_70 ||
+    nextSuspendStart !== ss.suspend_start_year ||
+    nextResumeAge !== ss.resume_age;
+
+  if (!changed) {
+    return { profile, changed: false, pinUndefinedYears: {} };
+  }
+
+  return {
+    profile: {
+      ...profile,
+      social_security: {
+        ...ss,
+        suspend_fra_to_70: nextSuspendFlag,
+        suspend_start_year: nextSuspendStart,
+        resume_age: nextResumeAge,
+      },
+    },
+    changed: true,
+    pinUndefinedYears,
+  };
+}
+

@@ -2328,7 +2328,9 @@ export const HorizonView: React.FC<HorizonViewProps> = ({
                                           : ''
                                       } mt-0.5 ${toneClass}`}
                                     >
-                                      {(isSsRow || row.id === 'employer_401k_ps') &&
+                                      {(isSsRow ||
+                                        row.id === 'employer_401k_ps' ||
+                                        row.id === 'total_w2_comp') &&
                                       cell.detailTooltip ? (
                                         <IrmaaHoverTooltip text={cell.detailTooltip}>
                                           <span className="cursor-help border-b border-dotted border-current/40">
