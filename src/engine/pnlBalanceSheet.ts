@@ -2380,6 +2380,18 @@ export function buildCpaProjectionCsv(
         row.totalDisplay,
       ]);
     }
+    if (horizonSummary.closedLevers.length > 0) {
+      rows.push([]);
+      rows.push([
+        'EVALUATED & CLOSED TAX LEVERS (INTENTIONALLY PASSED OVER)',
+        'Years',
+        'Disposition',
+        'CPA Rationale Note',
+      ]);
+      for (const cl of horizonSummary.closedLevers) {
+        rows.push([cl.leverLabel, cl.yearRangeLabel, cl.statusLabel, cl.note]);
+      }
+    }
   }
 
   if (meta.activeGoals.length > 0) {

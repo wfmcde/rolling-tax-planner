@@ -10,13 +10,25 @@ import {
   SlidersHorizontal,
   Sparkles,
 } from 'lucide-react';
-import type { ComputedTaxYear, SetupConfig, TaxYearRecord, WorkspaceTab } from '../types/tax';
+import type {
+  ComputedTaxYear,
+  LeverDisposition,
+  LeverDispositionStatus,
+  SetupConfig,
+  TaxReductionLeverId,
+  TaxYearRecord,
+  WorkspaceTab,
+} from '../types/tax';
 import {
   analyzeActionableTaxReductionYears,
   applyTaxReductionScratchpadToYear,
+  countLeverDispositionsForYear,
+  getDefaultClosedLeverNote,
+  getLeverDisposition,
   simulateTaxReductionScratchpad,
   type TaxReductionScratchpadInput,
 } from '../engine/taxReductionLevers';
+import { buildEvaluatedClosedLevers } from '../engine/cpaHorizonSummary';
 import { formatCompactCurrency, formatCurrency } from '../utils/format';
 import { usePrintExport } from '../context/PrintExportContext';
 
@@ -41,6 +53,165 @@ function parsePositiveDollar(raw: string): number {
   const num = Number(cleaned);
   return Number.isFinite(num) ? Math.max(0, Math.round(num)) : 0;
 }
+
+interface LeverDispositionControlsProps {
+  taxYear: number;
+  leverId: TaxReductionLeverId;
+  disposition: LeverDisposition;
+  isPrintingScreen: boolean;
+  onChangeStatus: (leverId: TaxReductionLeverId, status: LeverDispositionStatus) => void;
+  onChangeNote: (leverId: TaxReductionLeverId, note: string) => void;
+}
+
+const LeverDispositionControls: React.FC<LeverDispositionControlsProps> = ({
+  taxYear,
+  leverId,
+  disposition,
+  isPrintingScreen,
+  onChangeStatus,
+  onChangeNote,
+}) => {
+  const isClosed = disposition.status === 'closed';
+  const isPlanned = disposition.status === 'planned';
+  const [isEditingClosedNote, setIsEditingClosedNote] = useState(false);
+  const inputId = `lever-note-${taxYear}-${leverId}`;
+  const trimmedNote = disposition.note.trim();
+
+  // Reset inline edit mode when switching years or changing status
+  useEffect(() => {
+    setIsEditingClosedNote(false);
+  }, [taxYear, disposition.status]);
+
+  return (
+    <div
+      className={`mt-2 pt-2 border-t ${
+        isClosed ? 'border-slate-200/80' : 'border-slate-100'
+      } space-y-1.5`}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5">
+          {isClosed ? (
+            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-slate-300 bg-slate-100 text-[10px] font-semibold text-slate-600">
+              <CheckCircle2 className="w-3 h-3 text-slate-500 shrink-0" />
+              Closed — Reviewed
+            </span>
+          ) : isPlanned ? (
+            <span className="inline-flex items-center px-1.5 py-0.5 rounded border border-teal-200 bg-teal-50 text-[10px] font-semibold text-teal-800">
+              Planned
+            </span>
+          ) : (
+            <span className="inline-flex items-center px-1.5 py-0.5 rounded border border-amber-200 bg-amber-50/70 text-[10px] font-medium text-amber-800">
+              Open
+            </span>
+          )}
+        </div>
+
+        {!isPrintingScreen && (
+          <div
+            className="no-print-screen inline-flex items-center rounded border border-slate-200 bg-slate-50 p-0.5"
+            role="group"
+            aria-label={`Disposition status for ${leverId} in ${taxYear}`}
+          >
+            {(
+              [
+                { value: 'open', label: 'Open' },
+                { value: 'planned', label: 'Planned' },
+                { value: 'closed', label: 'Closed' },
+              ] as const
+            ).map((opt) => {
+              const active = disposition.status === opt.value;
+              const activeCls =
+                opt.value === 'closed'
+                  ? 'bg-slate-700 text-white shadow-xs'
+                  : opt.value === 'planned'
+                  ? 'bg-teal-700 text-white shadow-xs'
+                  : 'bg-white text-slate-900 shadow-xs ring-1 ring-slate-200';
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  onClick={() => onChangeStatus(leverId, opt.value)}
+                  className={`px-1.5 py-0.5 text-[10px] font-medium rounded transition-colors ${
+                    active ? activeCls : 'text-slate-500 hover:text-slate-800'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {isPrintingScreen ? (
+        trimmedNote ? (
+          <p className="text-[10px] text-slate-600 leading-snug">
+            <span className="font-semibold text-slate-700">CPA Rationale:</span> {trimmedNote}
+          </p>
+        ) : null
+      ) : isClosed && trimmedNote && !isEditingClosedNote ? (
+        <div className="flex items-start justify-between gap-2 rounded border border-slate-200/90 bg-slate-100/75 px-2.5 py-1.5">
+          <p className="text-[11px] text-slate-600 leading-snug">
+            <span className="font-semibold text-slate-700">CPA Rationale:</span> {trimmedNote}
+          </p>
+          <button
+            type="button"
+            onClick={() => setIsEditingClosedNote(true)}
+            className="no-print-screen text-[10px] font-medium text-teal-800 hover:underline whitespace-nowrap shrink-0 mt-0.5"
+          >
+            Edit note
+          </button>
+        </div>
+      ) : (
+        <div className="flex items-center gap-1.5">
+          <label
+            htmlFor={inputId}
+            className={`text-[10px] font-medium whitespace-nowrap shrink-0 ${
+              isClosed ? 'text-slate-600' : 'text-slate-400'
+            }`}
+          >
+            {isClosed ? 'CPA Rationale:' : 'CPA Note:'}
+          </label>
+          <input
+            id={inputId}
+            type="text"
+            autoFocus={isClosed && isEditingClosedNote}
+            value={disposition.note}
+            onChange={(e) => onChangeNote(leverId, e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === 'Escape') {
+                setIsEditingClosedNote(false);
+              }
+            }}
+            onBlur={() => {
+              if (isClosed) setIsEditingClosedNote(false);
+            }}
+            placeholder={
+              isClosed
+                ? getDefaultClosedLeverNote(leverId)
+                : 'Add 1-line CPA rationale or plan note (optional)...'
+            }
+            className={`w-full px-2 py-1 text-[11px] rounded border transition-colors focus:outline-none ${
+              isClosed
+                ? 'bg-white border-slate-300 text-slate-700 focus:border-slate-500'
+                : 'bg-slate-50/70 border-slate-200 text-slate-700 placeholder:text-slate-400 focus:bg-white focus:border-teal-600'
+            }`}
+          />
+          {isClosed && isEditingClosedNote && (
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => setIsEditingClosedNote(false)}
+              className="text-[10px] font-semibold text-teal-800 hover:underline whitespace-nowrap shrink-0"
+            >
+              Done
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};
 
 export const TaxReductionLeversDrawer: React.FC<TaxReductionLeversDrawerProps> = ({
   setup,
@@ -89,9 +260,137 @@ export const TaxReductionLeversDrawer: React.FC<TaxReductionLeversDrawerProps> =
     return simulateTaxReductionScratchpad(setup, years, computed, activeAnalysis, activeScratch);
   }, [setup, years, computed, activeAnalysis, activeScratch]);
 
+  const yearRecordMap = useMemo(() => {
+    const map = new Map<number, TaxYearRecord>();
+    for (const yr of years) {
+      map.set(yr.tax_year, yr);
+    }
+    return map;
+  }, [years]);
+
+  const closedLeversAcrossHorizon = useMemo(
+    () => buildEvaluatedClosedLevers(years),
+    [years]
+  );
+
   if (flaggedYears.length === 0 || !activeAnalysis || !simulation) {
+    if (isPrintingScreen && closedLeversAcrossHorizon.length > 0) {
+      return (
+        <div className="bg-white border border-slate-200 rounded-lg p-4">
+          <h3 className="text-xs font-bold uppercase tracking-wider text-slate-800 mb-1">
+            Evaluated &amp; Closed Tax Levers ({closedLeversAcrossHorizon.length})
+          </h3>
+          <p className="text-[11px] text-slate-500 mb-2">
+            Tax-reduction levers intentionally passed over with documented CPA rationale across the active horizon.
+          </p>
+          <table className="w-full text-left border-collapse text-xs">
+            <thead>
+              <tr className="border-b border-slate-300 text-[11px] font-semibold text-slate-600">
+                <th className="py-1 pr-3">Tax-Reduction Lever</th>
+                <th className="py-1 px-2 whitespace-nowrap">Years</th>
+                <th className="py-1 px-2 whitespace-nowrap">Disposition</th>
+                <th className="py-1 pl-2">CPA Rationale Note</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-200">
+              {closedLeversAcrossHorizon.map((cl) => (
+                <tr key={`${cl.leverId}-${cl.yearRangeLabel}`}>
+                  <td className="py-1.5 pr-3 font-semibold text-slate-800">
+                    {cl.leverLabel}
+                  </td>
+                  <td className="py-1.5 px-2 font-mono tabular-nums text-slate-700 whitespace-nowrap">
+                    {cl.yearRangeLabel}
+                  </td>
+                  <td className="py-1.5 px-2 text-slate-600 whitespace-nowrap">
+                    {cl.statusLabel}
+                  </td>
+                  <td className="py-1.5 pl-2 text-slate-700">{cl.note}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      );
+    }
     return null;
   }
+
+  const activeYearRecord = yearRecordMap.get(activeAnalysis.taxYear);
+  const activeYearDispositions = activeYearRecord?.lever_dispositions;
+  const activeCounts = countLeverDispositionsForYear(
+    activeAnalysis,
+    setup,
+    activeYearDispositions
+  );
+
+  // Total open (non-closed) vs closed counts across all flagged years
+  const flaggedLeverTotals = flaggedYears.reduce(
+    (acc, item) => {
+      const c = countLeverDispositionsForYear(
+        item,
+        setup,
+        yearRecordMap.get(item.taxYear)?.lever_dispositions
+      );
+      acc.open += c.open;
+      acc.planned += c.planned;
+      acc.closed += c.closed;
+      return acc;
+    },
+    { open: 0, planned: 0, closed: 0 }
+  );
+
+  const handleChangeLeverStatus = (
+    leverId: TaxReductionLeverId,
+    nextStatus: LeverDispositionStatus
+  ) => {
+    const targetYear = activeAnalysis.taxYear;
+    onUpdateYear(targetYear, (prev) => {
+      const current = getLeverDisposition(prev.lever_dispositions, leverId);
+      const nextNote =
+        nextStatus === 'closed' && !current.note.trim()
+          ? getDefaultClosedLeverNote(leverId)
+          : current.note;
+      return {
+        ...prev,
+        lever_dispositions: {
+          ...(prev.lever_dispositions ?? {}),
+          [leverId]: {
+            status: nextStatus,
+            note: nextNote,
+            updated_at: new Date().toISOString().slice(0, 10),
+          },
+        },
+      };
+    });
+  };
+
+  const handleChangeLeverNote = (leverId: TaxReductionLeverId, note: string) => {
+    const targetYear = activeAnalysis.taxYear;
+    onUpdateYear(targetYear, (prev) => {
+      const current = getLeverDisposition(prev.lever_dispositions, leverId);
+      return {
+        ...prev,
+        lever_dispositions: {
+          ...(prev.lever_dispositions ?? {}),
+          [leverId]: {
+            status: current.status,
+            note,
+            updated_at: new Date().toISOString().slice(0, 10),
+          },
+        },
+      };
+    });
+  };
+
+  const getDisp = (leverId: TaxReductionLeverId): LeverDisposition =>
+    getLeverDisposition(activeYearDispositions, leverId);
+
+  const prepaidDisp = getDisp('prepaid_opex');
+  const equipDisp = getDisp('equipment_179');
+  const billingDisp = getDisp('billing_deferral');
+  const emp401kDisp = getDisp('employee_401k_room');
+  const dbpDisp = getDisp('dbp_top_up');
+  const er401kDisp = getDisp('employer_401k_ps');
 
   const updateScratchField = (
     field: keyof TaxReductionScratchpadInput,
@@ -226,6 +525,12 @@ export const TaxReductionLeversDrawer: React.FC<TaxReductionLeversDrawerProps> =
                 {flaggedYears.length} unlocked {flaggedYears.length === 1 ? 'year' : 'years'} flagged (
                 {flaggedYears.map((y) => y.taxYear).join(', ')})
               </span>
+              <span className="text-[11px] font-mono text-slate-600 bg-white border border-slate-200 rounded px-1.5 py-0.5">
+                {activeCounts.open} open
+                {activeCounts.planned > 0 ? ` · ${activeCounts.planned} planned` : ''}
+                {activeCounts.closed > 0 ? ` · ${activeCounts.closed} closed` : ''}
+                {' '}({activeAnalysis.taxYear})
+              </span>
             </div>
             <p className="text-xs text-slate-500 mt-0.5">
               {[
@@ -236,6 +541,11 @@ export const TaxReductionLeversDrawer: React.FC<TaxReductionLeversDrawerProps> =
                 .filter(Boolean)
                 .join(' · ')}{' '}
               — Deadline-grouped deductions &amp; live AGI vs. IRMAA scratchpad
+              {flaggedLeverTotals.closed > 0
+                ? ` · ${flaggedLeverTotals.closed} closed lever ${
+                    flaggedLeverTotals.closed === 1 ? 'disposition' : 'dispositions'
+                  } excluded from open counts`
+                : ''}
             </p>
           </div>
         </div>
@@ -256,6 +566,11 @@ export const TaxReductionLeversDrawer: React.FC<TaxReductionLeversDrawerProps> =
               {flaggedYears.map((item) => {
                 const selected = item.taxYear === activeAnalysis.taxYear;
                 const hasIrmaa = item.triggers.some((t) => t.kind === 'irmaa_cliff');
+                const yrCounts = countLeverDispositionsForYear(
+                  item,
+                  setup,
+                  yearRecordMap.get(item.taxYear)?.lever_dispositions
+                );
                 return (
                   <button
                     key={item.taxYear}
@@ -264,6 +579,7 @@ export const TaxReductionLeversDrawer: React.FC<TaxReductionLeversDrawerProps> =
                       setCommittedNotice(null);
                       setActiveTaxYear(item.taxYear);
                     }}
+                    title={`${item.taxYear}: ${yrCounts.open} open, ${yrCounts.planned} planned, ${yrCounts.closed} closed`}
                     className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-mono font-semibold rounded-md border transition-colors ${
                       selected
                         ? 'bg-teal-800 text-white border-teal-800'
@@ -271,6 +587,15 @@ export const TaxReductionLeversDrawer: React.FC<TaxReductionLeversDrawerProps> =
                     }`}
                   >
                     <span>{item.taxYear}</span>
+                    <span
+                      className={`text-[10px] font-normal px-1 rounded ${
+                        selected
+                          ? 'bg-teal-900/60 text-teal-100'
+                          : 'bg-slate-100 text-slate-500'
+                      }`}
+                    >
+                      {yrCounts.open} open
+                    </span>
                     {hasIrmaa && (
                       <span
                         className={`w-1.5 h-1.5 rounded-full ${
@@ -337,40 +662,110 @@ export const TaxReductionLeversDrawer: React.FC<TaxReductionLeversDrawerProps> =
               <div className="space-y-2.5 text-xs">
                 {setup.has_scorp && (
                   <>
-                    <div className="bg-white border border-slate-200 rounded-md p-2.5">
+                    <div
+                      className={`rounded-md p-2.5 border transition-colors ${
+                        prepaidDisp.status === 'closed'
+                          ? 'bg-slate-50/90 border-slate-200/80'
+                          : 'bg-white border-slate-200'
+                      }`}
+                    >
                       <div className="flex items-baseline justify-between gap-2">
-                        <span className="font-semibold text-slate-900">
+                        <span
+                          className={`font-semibold ${
+                            prepaidDisp.status === 'closed'
+                              ? 'text-slate-600'
+                              : 'text-slate-900'
+                          }`}
+                        >
                           Prepaid Operating Expenses (IRS 12-Month Rule)
                         </span>
-                        <span className="font-mono text-[11px] text-slate-600 tabular-nums">
+                        <span
+                          className={`font-mono text-[11px] tabular-nums ${
+                            prepaidDisp.status === 'closed'
+                              ? 'text-slate-400'
+                              : 'text-slate-600'
+                          }`}
+                        >
                           Curr OpEx {formatCurrency(activeAnalysis.currentEffectiveOpex)}
                         </span>
                       </div>
                       <p className="text-[11px] text-slate-500 mt-1 leading-relaxed">
                         Accelerate recurring subscriptions, insurance, rent, or professional retainers covering ≤12 months (Treas. Reg. §1.263(a)-4(f)) paid before Dec 31 to lower {activeAnalysis.taxYear} K-1 income dollar-for-dollar.
                       </p>
+                      <LeverDispositionControls
+                        taxYear={activeAnalysis.taxYear}
+                        leverId="prepaid_opex"
+                        disposition={prepaidDisp}
+                        isPrintingScreen={isPrintingScreen}
+                        onChangeStatus={handleChangeLeverStatus}
+                        onChangeNote={handleChangeLeverNote}
+                      />
                     </div>
 
-                    <div className="bg-white border border-slate-200 rounded-md p-2.5">
+                    <div
+                      className={`rounded-md p-2.5 border transition-colors ${
+                        equipDisp.status === 'closed'
+                          ? 'bg-slate-50/90 border-slate-200/80'
+                          : 'bg-white border-slate-200'
+                      }`}
+                    >
                       <div className="flex items-baseline justify-between gap-2">
-                        <span className="font-semibold text-slate-900">
+                        <span
+                          className={`font-semibold ${
+                            equipDisp.status === 'closed'
+                              ? 'text-slate-600'
+                              : 'text-slate-900'
+                          }`}
+                        >
                           Equipment / Tech (De Minimis &amp; IRC §179)
                         </span>
-                        <span className="font-mono text-[11px] text-slate-600 tabular-nums">
+                        <span
+                          className={`font-mono text-[11px] tabular-nums ${
+                            equipDisp.status === 'closed'
+                              ? 'text-slate-400'
+                              : 'text-slate-600'
+                          }`}
+                        >
                           §179 K-1 Limit {formatCurrency(Math.max(0, activeAnalysis.currentK1OrdinaryIncome))}
                         </span>
                       </div>
                       <p className="text-[11px] text-slate-500 mt-1 leading-relaxed">
                         Expense hardware/software placed in service by Dec 31 via De Minimis Safe Harbor (up to $2,500/invoice) or immediate IRC §179 expensing up to positive business income.
                       </p>
+                      <LeverDispositionControls
+                        taxYear={activeAnalysis.taxYear}
+                        leverId="equipment_179"
+                        disposition={equipDisp}
+                        isPrintingScreen={isPrintingScreen}
+                        onChangeStatus={handleChangeLeverStatus}
+                        onChangeNote={handleChangeLeverNote}
+                      />
                     </div>
 
-                    <div className="bg-white border border-slate-200 rounded-md p-2.5">
+                    <div
+                      className={`rounded-md p-2.5 border transition-colors ${
+                        billingDisp.status === 'closed'
+                          ? 'bg-slate-50/90 border-slate-200/80'
+                          : 'bg-white border-slate-200'
+                      }`}
+                    >
                       <div className="flex items-baseline justify-between gap-2">
-                        <span className="font-semibold text-slate-900">
+                        <span
+                          className={`font-semibold ${
+                            billingDisp.status === 'closed'
+                              ? 'text-slate-600'
+                              : 'text-slate-900'
+                          }`}
+                        >
                           Billing / Collection Deferral
                         </span>
-                        <span className="font-mono text-[11px] text-slate-600 tabular-nums">
+                        <span
+                          className={`font-mono text-[11px] tabular-nums ${
+                            billingDisp.status === 'closed'
+                              ? 'text-slate-400'
+                              : 'text-slate-600'
+                          }`}
+                        >
                           Rev {formatCurrency(activeAnalysis.currentGrossRevenue)}
                         </span>
                       </div>
@@ -381,13 +776,25 @@ export const TaxReductionLeversDrawer: React.FC<TaxReductionLeversDrawerProps> =
                             <>
                               {' '}
                               {activeAnalysis.nextYearMagiHeadroomToCliff > 0 ? (
-                                <span className="text-emerald-700 font-medium">
+                                <span
+                                  className={
+                                    billingDisp.status === 'closed'
+                                      ? 'text-slate-500 font-medium'
+                                      : 'text-emerald-700 font-medium'
+                                  }
+                                >
                                   {activeAnalysis.nextYearTaxYear} has{' '}
                                   {formatCurrency(activeAnalysis.nextYearMagiHeadroomToCliff)} IRMAA
                                   cliff room to absorb shifted receipts.
                                 </span>
                               ) : (
-                                <span className="text-amber-700 font-medium">
+                                <span
+                                  className={
+                                    billingDisp.status === 'closed'
+                                      ? 'text-slate-500 font-medium'
+                                      : 'text-amber-700 font-medium'
+                                  }
+                                >
                                   Note: {activeAnalysis.nextYearTaxYear} is already above its IRMAA
                                   cliff.
                                 </span>
@@ -395,19 +802,41 @@ export const TaxReductionLeversDrawer: React.FC<TaxReductionLeversDrawerProps> =
                             </>
                           )}
                       </p>
+                      <LeverDispositionControls
+                        taxYear={activeAnalysis.taxYear}
+                        leverId="billing_deferral"
+                        disposition={billingDisp}
+                        isPrintingScreen={isPrintingScreen}
+                        onChangeStatus={handleChangeLeverStatus}
+                        onChangeNote={handleChangeLeverNote}
+                      />
                     </div>
                   </>
                 )}
 
                 {activeAnalysis.employee401k.enabled && (
-                  <div className="bg-white border border-slate-200 rounded-md p-2.5">
+                  <div
+                    className={`rounded-md p-2.5 border transition-colors ${
+                      emp401kDisp.status === 'closed'
+                        ? 'bg-slate-50/90 border-slate-200/80'
+                        : 'bg-white border-slate-200'
+                    }`}
+                  >
                     <div className="flex items-baseline justify-between gap-2">
-                      <span className="font-semibold text-slate-900">
+                      <span
+                        className={`font-semibold ${
+                          emp401kDisp.status === 'closed'
+                            ? 'text-slate-600'
+                            : 'text-slate-900'
+                        }`}
+                      >
                         Remaining Employee 401(k) Room (§402(g) + Catch-Up)
                       </span>
                       <span
                         className={`font-mono text-[11px] font-semibold tabular-nums ${
-                          activeAnalysis.employee401k.remainingAtCurrentW2 > 0
+                          emp401kDisp.status === 'closed'
+                            ? 'text-slate-400'
+                            : activeAnalysis.employee401k.remainingAtCurrentW2 > 0
                             ? 'text-teal-800'
                             : 'text-slate-500'
                         }`}
@@ -439,6 +868,14 @@ export const TaxReductionLeversDrawer: React.FC<TaxReductionLeversDrawerProps> =
                           </>
                         )}
                     </p>
+                    <LeverDispositionControls
+                      taxYear={activeAnalysis.taxYear}
+                      leverId="employee_401k_room"
+                      disposition={emp401kDisp}
+                      isPrintingScreen={isPrintingScreen}
+                      onChangeStatus={handleChangeLeverStatus}
+                      onChangeNote={handleChangeLeverNote}
+                    />
                   </div>
                 )}
 
@@ -467,12 +904,30 @@ export const TaxReductionLeversDrawer: React.FC<TaxReductionLeversDrawerProps> =
               <div className="space-y-2.5 text-xs">
                 {/* DBP Top-Up: Auto-hidden whenever DBP is inactive, terminated, or frozen */}
                 {activeAnalysis.dbpTopUp.visible && (
-                  <div className="bg-white border border-teal-200 rounded-md p-3">
+                  <div
+                    className={`rounded-md p-3 border transition-colors ${
+                      dbpDisp.status === 'closed'
+                        ? 'bg-slate-50/90 border-slate-200/80'
+                        : 'bg-white border-teal-200'
+                    }`}
+                  >
                     <div className="flex items-baseline justify-between gap-2">
-                      <span className="font-semibold text-slate-900">
+                      <span
+                        className={`font-semibold ${
+                          dbpDisp.status === 'closed'
+                            ? 'text-slate-600'
+                            : 'text-slate-900'
+                        }`}
+                      >
                         DBP Top-Up (IRC §404(a)(6))
                       </span>
-                      <span className="font-mono text-xs font-semibold text-teal-800 tabular-nums">
+                      <span
+                        className={`font-mono text-xs font-semibold tabular-nums ${
+                          dbpDisp.status === 'closed'
+                            ? 'text-slate-400'
+                            : 'text-teal-800'
+                        }`}
+                      >
                         {formatCurrency(activeAnalysis.dbpTopUp.remainingRoom)} room
                       </span>
                     </div>
@@ -509,18 +964,40 @@ export const TaxReductionLeversDrawer: React.FC<TaxReductionLeversDrawerProps> =
                         Open DBP Waterfall →
                       </button>
                     </div>
+                    <LeverDispositionControls
+                      taxYear={activeAnalysis.taxYear}
+                      leverId="dbp_top_up"
+                      disposition={dbpDisp}
+                      isPrintingScreen={isPrintingScreen}
+                      onChangeStatus={handleChangeLeverStatus}
+                      onChangeNote={handleChangeLeverNote}
+                    />
                   </div>
                 )}
 
                 {activeAnalysis.employer401k.enabled && (
-                  <div className="bg-white border border-slate-200 rounded-md p-3">
+                  <div
+                    className={`rounded-md p-3 border transition-colors ${
+                      er401kDisp.status === 'closed'
+                        ? 'bg-slate-50/90 border-slate-200/80'
+                        : 'bg-white border-slate-200'
+                    }`}
+                  >
                     <div className="flex items-baseline justify-between gap-2">
-                      <span className="font-semibold text-slate-900">
+                      <span
+                        className={`font-semibold ${
+                          er401kDisp.status === 'closed'
+                            ? 'text-slate-600'
+                            : 'text-slate-900'
+                        }`}
+                      >
                         Remaining Employer 401(k) Profit-Sharing Cap
                       </span>
                       <span
                         className={`font-mono text-xs font-semibold tabular-nums ${
-                          activeAnalysis.employer401k.remainingRoomDollars > 0
+                          er401kDisp.status === 'closed'
+                            ? 'text-slate-400'
+                            : activeAnalysis.employer401k.remainingRoomDollars > 0
                             ? 'text-teal-800'
                             : 'text-slate-500'
                         }`}
@@ -561,6 +1038,14 @@ export const TaxReductionLeversDrawer: React.FC<TaxReductionLeversDrawerProps> =
                           </button>
                         </div>
                       )}
+                    <LeverDispositionControls
+                      taxYear={activeAnalysis.taxYear}
+                      leverId="employer_401k_ps"
+                      disposition={er401kDisp}
+                      isPrintingScreen={isPrintingScreen}
+                      onChangeStatus={handleChangeLeverStatus}
+                      onChangeNote={handleChangeLeverNote}
+                    />
                   </div>
                 )}
 
@@ -573,6 +1058,44 @@ export const TaxReductionLeversDrawer: React.FC<TaxReductionLeversDrawerProps> =
               </div>
             </div>
           </div>
+
+          {/* Print-mode CPA Summary Table for Screen Vector PDF Export */}
+          {isPrintingScreen && closedLeversAcrossHorizon.length > 0 && (
+            <div className="border border-slate-200 rounded-lg p-3.5 bg-slate-50/70">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-800 mb-1">
+                Evaluated &amp; Closed Tax Levers ({closedLeversAcrossHorizon.length})
+              </h3>
+              <p className="text-[11px] text-slate-500 mb-2">
+                Tax-reduction levers intentionally passed over with documented CPA rationale across the active horizon.
+              </p>
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-slate-300 text-[11px] font-semibold text-slate-600">
+                    <th className="py-1 pr-3">Tax-Reduction Lever</th>
+                    <th className="py-1 px-2 whitespace-nowrap">Years</th>
+                    <th className="py-1 px-2 whitespace-nowrap">Disposition</th>
+                    <th className="py-1 pl-2">CPA Rationale Note</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200">
+                  {closedLeversAcrossHorizon.map((cl) => (
+                    <tr key={`${cl.leverId}-${cl.yearRangeLabel}`}>
+                      <td className="py-1.5 pr-3 font-semibold text-slate-800">
+                        {cl.leverLabel}
+                      </td>
+                      <td className="py-1.5 px-2 font-mono tabular-nums text-slate-700 whitespace-nowrap">
+                        {cl.yearRangeLabel}
+                      </td>
+                      <td className="py-1.5 px-2 text-slate-600 whitespace-nowrap">
+                        {cl.statusLabel}
+                      </td>
+                      <td className="py-1.5 pl-2 text-slate-700">{cl.note}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
 
           {/* 2. Quick-Test Scratchpad with Live AGI vs. IRMAA Cliff Progress Bar */}
           <div className="border border-teal-200/80 rounded-lg p-4 bg-teal-50/30 space-y-4">

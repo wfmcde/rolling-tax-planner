@@ -1,5 +1,6 @@
 import type {
   ComputedTaxYear,
+  LeverDisposition,
   PnlBalanceSheetState,
   SetupConfig,
 } from '../types/tax';
@@ -9,6 +10,11 @@ import {
   type EvaluatedPlanningGoal,
 } from './planningGoals';
 import { computeReasonableCompRatio } from './validator';
+import {
+  ALL_TAX_REDUCTION_LEVER_IDS,
+  TAX_REDUCTION_LEVER_META,
+  getTaxReductionLeverLabel,
+} from './taxReductionLevers';
 import { formatCompactCurrency, formatCurrency, formatPercent } from '../utils/format';
 import {
   formatMarginalBracketSummary,
@@ -58,6 +64,15 @@ export interface HorizonSummaryRow {
   totalSubLabel?: string;
 }
 
+export interface EvaluatedClosedLeverSummaryRow {
+  leverId: string;
+  leverLabel: string;
+  years: number[];
+  yearRangeLabel: string;
+  statusLabel: string;
+  note: string;
+}
+
 export interface CpaHorizonSummaryTable {
   years: number[];
   rows: HorizonSummaryRow[];
@@ -67,6 +82,98 @@ export interface CpaHorizonSummaryTable {
   hasSsMedicare: boolean;
   sixYearAllInTax: number;
   sixYearNetCashFlow: number;
+  closedLevers: EvaluatedClosedLeverSummaryRow[];
+}
+
+function formatYearRangeLabel(years: number[]): string {
+  const sorted = Array.from(new Set(years)).sort((a, b) => a - b);
+  if (sorted.length === 0) return '';
+  const ranges: string[] = [];
+  let start = sorted[0];
+  let prev = sorted[0];
+  for (let i = 1; i < sorted.length; i++) {
+    const cur = sorted[i];
+    if (cur === prev + 1) {
+      prev = cur;
+    } else {
+      ranges.push(start === prev ? String(start) : `${start}–${prev}`);
+      start = cur;
+      prev = cur;
+    }
+  }
+  ranges.push(start === prev ? String(start) : `${start}–${prev}`);
+  return ranges.join(', ');
+}
+
+/**
+ * Summarizes all per-year Closed / Not Pursued tax-reduction levers across the horizon,
+ * collapsing consecutive years that share the identical lever & CPA rationale note into
+ * a single concise CPA-review row (e.g., "2026–2031").
+ */
+export function buildEvaluatedClosedLevers(
+  yearRecords: Array<{
+    tax_year: number;
+    lever_dispositions?: Record<string, LeverDisposition>;
+  }>
+): EvaluatedClosedLeverSummaryRow[] {
+  if (!Array.isArray(yearRecords) || yearRecords.length === 0) return [];
+  const sortedYears = [...yearRecords].sort((a, b) => a.tax_year - b.tax_year);
+
+  const grouped = new Map<
+    string,
+    { leverId: string; leverLabel: string; note: string; years: number[] }
+  >();
+
+  for (const yr of sortedYears) {
+    const dispositions = yr.lever_dispositions;
+    if (!dispositions || typeof dispositions !== 'object') continue;
+    for (const [leverId, disp] of Object.entries(dispositions)) {
+      if (!disp || disp.status !== 'closed') continue;
+      const meta = (
+        TAX_REDUCTION_LEVER_META as Record<
+          string,
+          { label: string; defaultClosedNote: string } | undefined
+        >
+      )[leverId];
+      const leverLabel = meta?.label ?? getTaxReductionLeverLabel(leverId);
+      const cleanNote =
+        (typeof disp.note === 'string' ? disp.note.trim() : '') ||
+        meta?.defaultClosedNote ||
+        'Evaluated and intentionally closed for this tax year.';
+      const groupKey = `${leverId}::${cleanNote}`;
+      const existing = grouped.get(groupKey);
+      if (existing) {
+        existing.years.push(yr.tax_year);
+      } else {
+        grouped.set(groupKey, {
+          leverId,
+          leverLabel,
+          note: cleanNote,
+          years: [yr.tax_year],
+        });
+      }
+    }
+  }
+
+  const orderMap = new Map<string, number>(
+    ALL_TAX_REDUCTION_LEVER_IDS.map((id, idx) => [id, idx])
+  );
+
+  return Array.from(grouped.values())
+    .sort((a, b) => {
+      const idxA = orderMap.get(a.leverId) ?? 999;
+      const idxB = orderMap.get(b.leverId) ?? 999;
+      if (idxA !== idxB) return idxA - idxB;
+      return (a.years[0] ?? 0) - (b.years[0] ?? 0);
+    })
+    .map((entry) => ({
+      leverId: entry.leverId,
+      leverLabel: entry.leverLabel,
+      years: Array.from(new Set(entry.years)).sort((a, b) => a - b),
+      yearRangeLabel: formatYearRangeLabel(entry.years),
+      statusLabel: 'Closed — Reviewed',
+      note: entry.note,
+    }));
 }
 
 export interface PnlHorizonReconLine {
@@ -657,6 +764,7 @@ export function buildCpaHorizonSummary(
 
   const sixYearAllInTax = computedYears.reduce((s, c) => s + c.total_all_in_tax, 0);
   const sixYearNetCashFlow = computedYears.reduce((s, c) => s + c.estimated_net_cash_flow, 0);
+  const closedLevers = buildEvaluatedClosedLevers(computedYears);
 
   return {
     years,
@@ -667,6 +775,7 @@ export function buildCpaHorizonSummary(
     hasSsMedicare,
     sixYearAllInTax,
     sixYearNetCashFlow,
+    closedLevers,
   };
 }
 

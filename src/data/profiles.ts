@@ -11,6 +11,7 @@ import type {
   CadenceForecasterState,
   CadenceTransactionRow,
   EntityType,
+  LeverDisposition,
   NewProfileOptions,
   PlannerState,
   PnlBalanceSheetState,
@@ -384,7 +385,30 @@ export const DEFAULT_PROFILE_SEED = {
       ca_100s_est_paid: 800,
     },
   },
+  default_lever_dispositions_2026_2031: {
+    employee_401k_room: {
+      status: 'closed' as const,
+      note: 'Employee 401(k) deferrals are already maximized against planned W-2 compensation; W-2 salaries are intentionally capped to avoid additional FICA taxes and protect the $229,000 IRMAA threshold.',
+    },
+  },
 } as const;
+
+/**
+ * Returns a fresh clone of the default seed lever dispositions for OSS forecast years 2026–2031.
+ * Isolated strictly to DEFAULT_PROFILE_SEED (Operating Support Services, LLC — Bill & Debra).
+ */
+export function getDefaultSeedLeverDispositionsForYear(
+  taxYear: number
+): Record<string, LeverDisposition> | undefined {
+  if (taxYear < 2026 || taxYear > 2031) return undefined;
+  const seed = DEFAULT_PROFILE_SEED.default_lever_dispositions_2026_2031.employee_401k_room;
+  return {
+    employee_401k_room: {
+      status: seed.status,
+      note: seed.note,
+    },
+  };
+}
 
 /**
  * Returns true ONLY when the active SetupConfig belongs to the default seed household
@@ -505,6 +529,8 @@ export function sanitizeDemoBaselineState(
     setup: sanitizedSetup,
     years: base.years.map((yr) => ({
       ...yr,
+      locked_actuals: undefined,
+      lever_dispositions: undefined,
       scorp_1120s: {
         ...yr.scorp_1120s,
         entity_id: neutralEntityId,

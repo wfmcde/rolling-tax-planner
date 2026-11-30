@@ -431,6 +431,31 @@ export interface LockedActualsSnapshot {
   irmaa_badge?: string;
   form_8949_excess_gain?: number;
   form_8949_note?: string;
+  /** Active anchor-year filed/locked targets captured on Window Roll Forward for Verification Checkpoints */
+  k1_ordinary_income?: number;
+  primary_state_code?: string;
+  secondary_state_code?: string;
+  primary_state_personal_tax?: number;
+  secondary_state_personal_tax?: number;
+  schedule_d_net_filed?: number;
+  primary_ss_filed?: number;
+  spouse_ss_filed?: number;
+}
+
+export type LeverDispositionStatus = 'open' | 'planned' | 'closed';
+
+export type TaxReductionLeverId =
+  | 'prepaid_opex'
+  | 'equipment_179'
+  | 'billing_deferral'
+  | 'employee_401k_room'
+  | 'dbp_top_up'
+  | 'employer_401k_ps';
+
+export interface LeverDisposition {
+  status: LeverDispositionStatus;
+  note: string;
+  updated_at?: string;
 }
 
 export interface TaxYearRecord {
@@ -439,6 +464,8 @@ export interface TaxYearRecord {
   is_locked_actuals: boolean;
   amended_unlock_reason?: string;
   locked_actuals?: LockedActualsSnapshot;
+  /** Optional per-year disposition & CPA rationale for Actionable Tax-Reduction Levers (persists in JSON snapshots). */
+  lever_dispositions?: Record<string, LeverDisposition>;
   form_1040: Form1040Inputs;
   scorp_1120s: SCorp1120SInputs;
   dbp_and_retirement: DbpAndRetirementInputs;
@@ -450,6 +477,8 @@ export interface ComputedTaxYear {
   record_mode: RecordMode;
   is_locked_actuals: boolean;
   locked_actuals?: LockedActualsSnapshot;
+  /** Pass-through per-year tax-reduction lever dispositions for CPA Horizon Summary export. */
+  lever_dispositions?: Record<string, LeverDisposition>;
   primary_age: number | null;
   spouse_age: number | null;
   form_1040_in: Form1040Inputs;

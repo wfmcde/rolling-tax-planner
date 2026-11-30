@@ -2539,8 +2539,10 @@ export function App() {
           year2={state.years[1]}
           year1Computed={computed[0]}
           year2Computed={computed[1]}
+          lastCurrentYear={state.years[state.years.length - 1].tax_year}
           nextYear6={state.years[state.years.length - 1].tax_year + 1}
           windowLength={state.years.length}
+          onExportBackup={() => handleExportSingleProfile(activeProfile)}
           onClose={() => setShowRollModal(false)}
           onConfirmRoll={handleConfirmRoll}
         />

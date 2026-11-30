@@ -2752,6 +2752,8 @@ export function calculateSixYearPlan(
       tax_year: yr.tax_year,
       record_mode: yr.record_mode,
       is_locked_actuals: yr.is_locked_actuals,
+      ...(yr.locked_actuals ? { locked_actuals: yr.locked_actuals } : {}),
+      ...(yr.lever_dispositions ? { lever_dispositions: yr.lever_dispositions } : {}),
       primary_age: primaryAge,
       spouse_age: spouseAge,
       form_1040_in: {

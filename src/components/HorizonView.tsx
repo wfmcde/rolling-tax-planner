@@ -981,8 +981,9 @@ export const HorizonView: React.FC<HorizonViewProps> = ({
     }
   };
 
-  const handleSet2025Ss = (person: 'debra' | 'bill', amount: number) => {
-    onUpdateYear(2025, (prev) => {
+  const handleSetAnchorYearSs = (person: 'debra' | 'bill', amount: number) => {
+    const anchorTaxYear = year1?.tax_year ?? setup.anchor_actuals_year;
+    onUpdateYear(anchorTaxYear, (prev) => {
       if (person === 'debra') {
         return {
           ...prev,
@@ -2517,14 +2518,17 @@ export const HorizonView: React.FC<HorizonViewProps> = ({
         </div>
       )}
 
-      {/* 5. 2025 Deterministic Engine Verification Checkpoints (at the very bottom; collapsed by default when 7/7 pass) */}
-      {year1 && year1.tax_year === 2025 && isDefaultSeedSetup(setup) && (
-        <VerificationCheckpointsCard
-          setup={setup}
-          year2025={year1}
-          onSet2025Ss={handleSet2025Ss}
-        />
-      )}
+      {/* 5. Active Anchor-Year Deterministic Engine Verification Checkpoints (at the very bottom; collapsed by default when all pass) */}
+      {year1 &&
+        ((year1.tax_year === 2025 && isDefaultSeedSetup(setup)) ||
+          Boolean(year1.locked_actuals) ||
+          (isDefaultSeedSetup(setup) && year1.tax_year > 2025)) && (
+          <VerificationCheckpointsCard
+            setup={setup}
+            anchorYear={year1}
+            onSetAnchorYearSs={handleSetAnchorYearSs}
+          />
+        )}
 
       {/* Marginal Tax Savings per $1 Deduction Breakdown Popover */}
       {marginalPopover && activeMarginalBreakdown && (

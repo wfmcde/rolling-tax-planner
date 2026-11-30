@@ -23,7 +23,12 @@ import {
   normalizePnlBalanceSheetState,
 } from './pnlBalanceSheet';
 import { DEFAULT_IRMAA_GROWTH_RATE, sanitizeIrmaaThresholdOverrides } from './irmaa';
-import { DEFAULT_PROFILE_SEED, isDefaultSeedSetup } from '../data/profiles';
+import {
+  DEFAULT_PROFILE_SEED,
+  getDefaultSeedLeverDispositionsForYear,
+  isDefaultSeedSetup,
+} from '../data/profiles';
+import { sanitizeLeverDispositions } from './taxReductionLevers';
 import { calculateSixYearPlan } from './taxEngine';
 import { computeDbpActuarialWaterfall } from './dbpActuarial';
 import {
@@ -650,8 +655,10 @@ export function createInitialBaselineState(): PlannerState {
       const azApp = presetSplit.secondaryRatio;
       const totalW2 = preset.debra_w2 + preset.bill_w2;
 
+      const seededDispositions = getDefaultSeedLeverDispositionsForYear(nextYearNum);
       years.push({
         ...projected,
+        ...(seededDispositions ? { lever_dispositions: seededDispositions } : {}),
         form_1040: {
           ...projected.form_1040,
           w2_wages_total: totalW2,
@@ -698,7 +705,11 @@ export function createInitialBaselineState(): PlannerState {
         ),
       });
     } else {
-      years.push(projected);
+      const seededDispositions = getDefaultSeedLeverDispositionsForYear(nextYearNum);
+      years.push({
+        ...projected,
+        ...(seededDispositions ? { lever_dispositions: seededDispositions } : {}),
+      });
     }
   }
 
@@ -1025,6 +1036,15 @@ export function rollWindowForward(
 ): PlannerState {
   const [retiringYear1, promotingYear2, ...remainingForecast] = state.years;
 
+  // Capture pre-roll Year 2 computed SS & SEHI so locking Year 2 as actuals preserves its filed inputs
+  const preRollComputed = calculateSixYearPlan(state.setup, state.years);
+  const preRollYear2 = preRollComputed[1];
+  const preRollBillSs = preRollYear2 ? Math.round(preRollYear2.form_1040_out.primary_ss_gross) : 0;
+  const preRollDebraSs = preRollYear2 ? Math.round(preRollYear2.form_1040_out.spouse_ss_gross) : 0;
+  const preRollSehi = preRollYear2
+    ? Math.round(preRollYear2.form_1040_out.sehi_medicare_premiums_effective)
+    : promotingYear2.form_1040.health_insurance_premiums;
+
   const archived = {
     tax_year: retiringYear1.tax_year,
     archived_at: new Date().toISOString().slice(0, 10),
@@ -1051,6 +1071,12 @@ export function rollWindowForward(
       ...promotingYear2.form_1040,
       w2_wages_total: reconciledYear1Overrides.w2_wages_total,
       schedule_k1_ordinary_income: reconciledYear1Overrides.schedule_k1_ordinary_income,
+      health_insurance_premiums:
+        preRollSehi > 0 ? preRollSehi : promotingYear2.form_1040.health_insurance_premiums,
+      ss_bill_mode: preRollBillSs > 0 ? 'on' : 'off',
+      ss_bill_override: preRollBillSs > 0 ? preRollBillSs : null,
+      ss_debra_mode: preRollDebraSs > 0 ? 'on' : 'off',
+      ss_debra_override: preRollDebraSs > 0 ? preRollDebraSs : null,
     },
     scorp_1120s: {
       ...promotingYear2.scorp_1120s,
@@ -1078,7 +1104,7 @@ export function rollWindowForward(
     forecast_years: nextYears.map((y) => y.tax_year),
   };
 
-  return reconcileDerivedPlannerState({
+  const reconciled = reconcileDerivedPlannerState({
     setup: nextSetup,
     years: nextYears,
     archived_years: [archived, ...state.archived_years],
@@ -1087,6 +1113,55 @@ export function rollWindowForward(
     guardrail_acknowledgments: state.guardrail_acknowledgments,
     forms_checklist_acknowledgments: state.forms_checklist_acknowledgments,
   });
+
+  // Snapshot the newly locked anchor year's filed/locked checkpoint targets so
+  // VerificationCheckpointsCard binds cleanly to the active anchor year.
+  const rolledComputed = calculateSixYearPlan(reconciled.setup, reconciled.years);
+  const rolledAnchorComp = rolledComputed[0];
+  if (rolledAnchorComp && reconciled.years.length > 0) {
+    const primaryCode =
+      reconciled.setup.home_state || rolledAnchorComp.state_filings_out[0]?.state_code || '';
+    const secondaryCode =
+      reconciled.setup.secondary_state ||
+      rolledAnchorComp.state_filings_out.find((s) => s.state_code !== primaryCode)?.state_code ||
+      '';
+    const primaryOut = rolledAnchorComp.state_filings_out.find(
+      (s) => s.state_code === primaryCode
+    );
+    const secondaryOut = secondaryCode
+      ? rolledAnchorComp.state_filings_out.find((s) => s.state_code === secondaryCode)
+      : undefined;
+
+    const lockedSnapshot = {
+      k1_ordinary_income: reconciledYear1Overrides.schedule_k1_ordinary_income,
+      qbi_deduction: rolledAnchorComp.form_1040_out.qualified_business_income_deduction,
+      adjusted_gross_income: rolledAnchorComp.form_1040_out.adjusted_gross_income,
+      taxable_income: reconciledYear1Overrides.taxable_income,
+      federal_income_tax: rolledAnchorComp.form_1040_out.federal_income_tax,
+      primary_state_code: primaryCode || undefined,
+      secondary_state_code: secondaryCode || undefined,
+      primary_state_personal_tax: primaryOut?.state_personal_tax_liability ?? 0,
+      secondary_state_personal_tax: secondaryOut?.state_personal_tax_liability ?? 0,
+      ca_state_tax:
+        primaryCode === 'CA' ? primaryOut?.state_personal_tax_liability ?? 0 : undefined,
+      az_state_tax:
+        secondaryCode === 'AZ' ? secondaryOut?.state_personal_tax_liability ?? 0 : undefined,
+      schedule_d_net_filed:
+        rolledAnchorComp.scorp_out.excess_distribution_capital_gain +
+        rolledAnchorComp.form_1040_in.long_term_capital_gain_loss,
+      primary_ss_filed: rolledAnchorComp.form_1040_out.primary_ss_gross,
+      spouse_ss_filed: rolledAnchorComp.form_1040_out.spouse_ss_gross,
+    };
+
+    return {
+      ...reconciled,
+      years: reconciled.years.map((yr, idx) =>
+        idx === 0 ? { ...yr, locked_actuals: lockedSnapshot } : yr
+      ),
+    };
+  }
+
+  return reconciled;
 }
 
 /**
@@ -1666,6 +1741,26 @@ export function normalizePlannerState(raw: PlannerState): PlannerState {
     }
     finalYears = extendedYears;
   }
+
+  // Sanitize per-year lever dispositions on all profiles; seed OSS 2026–2031 closed 401(k)
+  // rationale strictly for the default seed entity when lever_dispositions has not yet been set.
+  finalYears = finalYears.map((yr) => {
+    const cleanDispositions = sanitizeLeverDispositions(yr.lever_dispositions);
+    if (cleanDispositions !== undefined) {
+      return { ...yr, lever_dispositions: cleanDispositions };
+    }
+    if (isDefaultSeedEntity && !yr.is_locked_actuals) {
+      const seeded = getDefaultSeedLeverDispositionsForYear(yr.tax_year);
+      if (seeded) {
+        return { ...yr, lever_dispositions: seeded };
+      }
+    }
+    if ('lever_dispositions' in yr) {
+      const { lever_dispositions: _omit, ...rest } = yr;
+      return rest;
+    }
+    return yr;
+  });
 
   const finalSetup: SetupConfig = {
     ...setupPreExtend,

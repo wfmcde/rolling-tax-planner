@@ -433,6 +433,49 @@ export function buildStandalonePrintHtml({
           })
           .join('');
 
+        const closedLeversHtml =
+          horizonSummary.closedLevers.length > 0
+            ? `
+      <div style="margin-top:10px;padding:8px 10px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:6px;break-inside:avoid;">
+        <div style="font-size:10px;font-weight:700;color:#1e293b;text-transform:uppercase;letter-spacing:0.04em;margin-bottom:4px;">
+          Evaluated &amp; Closed Tax Levers (${horizonSummary.closedLevers.length}) &mdash; Intentionally Passed Over
+        </div>
+        <table style="width:100%;border-collapse:collapse;font-size:10px;margin:0;">
+          <thead>
+            <tr>
+              <th style="width:28%;padding:3px 6px 3px 0;text-align:left;border-bottom:1px solid #cbd5e1;color:#475569;font-size:9.5px;">Tax-Reduction Lever</th>
+              <th style="width:12%;padding:3px 6px;text-align:left;border-bottom:1px solid #cbd5e1;color:#475569;font-size:9.5px;">Years</th>
+              <th style="width:16%;padding:3px 6px;text-align:left;border-bottom:1px solid #cbd5e1;color:#475569;font-size:9.5px;">Disposition</th>
+              <th style="width:44%;padding:3px 0 3px 6px;text-align:left;border-bottom:1px solid #cbd5e1;color:#475569;font-size:9.5px;">CPA Rationale Note</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${horizonSummary.closedLevers
+              .map(
+                (cl) => `
+            <tr>
+              <td style="padding:4px 6px 4px 0;border-bottom:1px solid #e2e8f0;font-weight:600;color:#1e293b;vertical-align:top;">${e(
+                cl.leverLabel
+              )}</td>
+              <td class="mono" style="padding:4px 6px;border-bottom:1px solid #e2e8f0;color:#334155;white-space:nowrap;vertical-align:top;">${e(
+                cl.yearRangeLabel
+              )}</td>
+              <td style="padding:4px 6px;border-bottom:1px solid #e2e8f0;vertical-align:top;white-space:nowrap;">
+                <span class="status-badge" style="background:#f1f5f9;color:#475569;border-color:#cbd5e1;">${e(
+                  cl.statusLabel
+                )}</span>
+              </td>
+              <td style="padding:4px 0 4px 6px;border-bottom:1px solid #e2e8f0;color:#334155;line-height:1.35;vertical-align:top;">${e(
+                cl.note
+              )}</td>
+            </tr>`
+              )
+              .join('')}
+          </tbody>
+        </table>
+      </div>`
+            : '';
+
         return `
     <section class="horizon-section">
       <h2>${horizonSectionNum}. Multi-Year Tax &amp; Cash-Flow Horizon Summary (${e(firstYr)}&ndash;${e(lastYr)})</h2>
@@ -452,6 +495,7 @@ export function buildStandalonePrintHtml({
       <div class="h-footnote">
         All ${e(firstYr)}&ndash;${e(lastYr)} figures tie directly to the ${e(horizonSummary.years.length)}-Year Horizon Tax Engine ($0 variance). Medicare IRMAA follows the statutory 2-year lookback (e.g., 2026 MAGI sets 2028 Medicare premiums).
       </div>
+      ${closedLeversHtml}
     </section>`;
       })()
     : '';
@@ -2623,6 +2667,51 @@ export const CpaPrintPackageModal: React.FC<CpaPrintPackageModalProps> = ({
                 figures tie directly to the {horizonSummary.years.length}-Year Horizon Tax Engine ($0 variance). Medicare IRMAA
                 follows the statutory 2-year lookback (e.g., 2026 MAGI sets 2028 Medicare premiums).
               </p>
+
+              {horizonSummary.closedLevers.length > 0 && (
+                <div className="mt-3 rounded-lg border border-slate-200 bg-slate-50/90 px-3.5 py-2.5">
+                  <div className="flex items-center justify-between gap-2 mb-1.5">
+                    <h3 className="text-[11px] font-bold uppercase tracking-wider text-slate-700">
+                      Evaluated &amp; Closed Tax Levers ({horizonSummary.closedLevers.length}) — Intentionally Passed Over
+                    </h3>
+                    <span className="text-[10px] text-slate-500">
+                      Documented CPA Rationale
+                    </span>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse text-[11px]">
+                      <thead>
+                        <tr className="border-b border-slate-200 text-[10px] font-semibold text-slate-500">
+                          <th className="py-1 pr-3">Tax-Reduction Lever</th>
+                          <th className="py-1 px-2 whitespace-nowrap">Years</th>
+                          <th className="py-1 px-2 whitespace-nowrap">Disposition</th>
+                          <th className="py-1 pl-2">CPA Rationale Note</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-200/70">
+                        {horizonSummary.closedLevers.map((cl) => (
+                          <tr key={`${cl.leverId}-${cl.yearRangeLabel}`}>
+                            <td className="py-1.5 pr-3 font-semibold text-slate-800 align-top">
+                              {cl.leverLabel}
+                            </td>
+                            <td className="py-1.5 px-2 font-mono tabular-nums text-slate-700 whitespace-nowrap align-top">
+                              {cl.yearRangeLabel}
+                            </td>
+                            <td className="py-1.5 px-2 whitespace-nowrap align-top">
+                              <span className="inline-flex items-center px-1.5 py-0.5 rounded border border-slate-300 bg-slate-100 text-[10px] font-semibold text-slate-600">
+                                {cl.statusLabel}
+                              </span>
+                            </td>
+                            <td className="py-1.5 pl-2 text-slate-700 leading-snug align-top">
+                              {cl.note}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
             </section>
           )}
 

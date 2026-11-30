@@ -1,4 +1,11 @@
-import type { ComputedTaxYear, SetupConfig, TaxYearRecord } from '../types/tax';
+import type {
+  ComputedTaxYear,
+  LeverDisposition,
+  LeverDispositionStatus,
+  SetupConfig,
+  TaxReductionLeverId,
+  TaxYearRecord,
+} from '../types/tax';
 import { computeDbpActuarialWaterfall, type DbpActuarialYearRow } from './dbpActuarial';
 import {
   calculateSixYearPlan,
@@ -7,6 +14,169 @@ import {
 } from './taxEngine';
 
 const round0 = (n: number): number => Math.round(n);
+
+export interface TaxReductionLeverMeta {
+  id: TaxReductionLeverId;
+  label: string;
+  shortLabel: string;
+  deadlineGroup: 'before_dec_31' | 'before_filing';
+  defaultClosedNote: string;
+}
+
+export const TAX_REDUCTION_LEVER_META: Record<TaxReductionLeverId, TaxReductionLeverMeta> = {
+  prepaid_opex: {
+    id: 'prepaid_opex',
+    label: 'Prepaid Operating Expenses (IRS 12-Month Rule)',
+    shortLabel: 'Prepaid OpEx',
+    deadlineGroup: 'before_dec_31',
+    defaultClosedNote:
+      'Cash-basis expense acceleration reviewed; no additional year-end prepayments pursued.',
+  },
+  equipment_179: {
+    id: 'equipment_179',
+    label: 'Equipment / Tech (De Minimis & IRC §179)',
+    shortLabel: 'Equipment / §179',
+    deadlineGroup: 'before_dec_31',
+    defaultClosedNote:
+      'No qualifying business equipment or technology purchases planned prior to Dec 31.',
+  },
+  billing_deferral: {
+    id: 'billing_deferral',
+    label: 'Billing / Collection Deferral',
+    shortLabel: 'Billing Deferral',
+    deadlineGroup: 'before_dec_31',
+    defaultClosedNote:
+      'December invoicing and client collections maintained on normal operating schedule.',
+  },
+  employee_401k_room: {
+    id: 'employee_401k_room',
+    label: 'Remaining Employee 401(k) Room (§402(g) + Catch-Up)',
+    shortLabel: 'Employee 401(k) Room',
+    deadlineGroup: 'before_dec_31',
+    defaultClosedNote:
+      'Employee 401(k) deferrals are already maximized against planned W-2 compensation; additional W-2 salary is not pursued.',
+  },
+  dbp_top_up: {
+    id: 'dbp_top_up',
+    label: 'DBP Top-Up (IRC §404(a)(6))',
+    shortLabel: 'DBP Top-Up',
+    deadlineGroup: 'before_filing',
+    defaultClosedNote:
+      'Defined Benefit Plan contribution is set to planned target; remaining actuarial room intentionally passed over.',
+  },
+  employer_401k_ps: {
+    id: 'employer_401k_ps',
+    label: 'Remaining Employer 401(k) Profit-Sharing Cap',
+    shortLabel: 'Employer 401(k) PS Cap',
+    deadlineGroup: 'before_filing',
+    defaultClosedNote:
+      'Employer 401(k) profit-sharing contribution is set to planned target; remaining statutory cap intentionally unused.',
+  },
+};
+
+export const ALL_TAX_REDUCTION_LEVER_IDS: TaxReductionLeverId[] = [
+  'prepaid_opex',
+  'equipment_179',
+  'billing_deferral',
+  'employee_401k_room',
+  'dbp_top_up',
+  'employer_401k_ps',
+];
+
+export function getTaxReductionLeverLabel(leverId: string): string {
+  return (
+    (TAX_REDUCTION_LEVER_META as Record<string, TaxReductionLeverMeta | undefined>)[leverId]
+      ?.label ?? leverId
+  );
+}
+
+export function getDefaultClosedLeverNote(leverId: TaxReductionLeverId): string {
+  return TAX_REDUCTION_LEVER_META[leverId].defaultClosedNote;
+}
+
+export function getLeverDisposition(
+  dispositions: Record<string, LeverDisposition> | undefined,
+  leverId: TaxReductionLeverId
+): LeverDisposition {
+  const entry = dispositions?.[leverId];
+  if (
+    entry &&
+    (entry.status === 'open' || entry.status === 'planned' || entry.status === 'closed')
+  ) {
+    return {
+      status: entry.status,
+      note: typeof entry.note === 'string' ? entry.note : '',
+      ...(typeof entry.updated_at === 'string' ? { updated_at: entry.updated_at } : {}),
+    };
+  }
+  return { status: 'open', note: '' };
+}
+
+export function sanitizeLeverDispositions(
+  raw: unknown
+): Record<string, LeverDisposition> | undefined {
+  if (raw === undefined || raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+    return undefined;
+  }
+  const clean: Record<string, LeverDisposition> = {};
+  for (const [key, val] of Object.entries(raw as Record<string, unknown>)) {
+    if (!key || !val || typeof val !== 'object' || Array.isArray(val)) continue;
+    const rec = val as Record<string, unknown>;
+    const status: LeverDispositionStatus =
+      rec.status === 'planned' || rec.status === 'closed' ? rec.status : 'open';
+    const note = typeof rec.note === 'string' ? rec.note.slice(0, 600) : '';
+    clean[key] = {
+      status,
+      note,
+      ...(typeof rec.updated_at === 'string' ? { updated_at: rec.updated_at } : {}),
+    };
+  }
+  return clean;
+}
+
+export function getVisibleLeverIdsForAnalysis(
+  analysis: TaxReductionYearAnalysis,
+  setup: SetupConfig
+): TaxReductionLeverId[] {
+  const ids: TaxReductionLeverId[] = [];
+  if (setup.has_scorp) {
+    ids.push('prepaid_opex', 'equipment_179', 'billing_deferral');
+  }
+  if (analysis.employee401k.enabled) {
+    ids.push('employee_401k_room');
+  }
+  if (analysis.dbpTopUp.visible) {
+    ids.push('dbp_top_up');
+  }
+  if (analysis.employer401k.enabled) {
+    ids.push('employer_401k_ps');
+  }
+  return ids;
+}
+
+export function countLeverDispositionsForYear(
+  analysis: TaxReductionYearAnalysis,
+  setup: SetupConfig,
+  dispositions: Record<string, LeverDisposition> | undefined
+): { open: number; planned: number; closed: number; active: number; total: number } {
+  const visible = getVisibleLeverIdsForAnalysis(analysis, setup);
+  let open = 0;
+  let planned = 0;
+  let closed = 0;
+  for (const id of visible) {
+    const status = getLeverDisposition(dispositions, id).status;
+    if (status === 'closed') closed += 1;
+    else if (status === 'planned') planned += 1;
+    else open += 1;
+  }
+  return {
+    open,
+    planned,
+    closed,
+    active: open + planned,
+    total: visible.length,
+  };
+}
 
 export type TaxReductionTriggerKind =
   | 'irmaa_cliff'

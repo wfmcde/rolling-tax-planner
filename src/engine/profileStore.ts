@@ -25,6 +25,7 @@ import {
 import { PNL_LINE_ITEMS } from './pnlBalanceSheet';
 import { computeStatutoryEmployerPayrollTaxes } from './scorpShared';
 import { ALL_SCHEDULE_ITEM_IDS } from './scheduleCatalog';
+import { sanitizeLeverDispositions } from './taxReductionLevers';
 import { createDefaultPersonProfile } from '../utils/personTax';
 import {
   BLANK_USER_META,
@@ -794,11 +795,14 @@ function migrateTaxYearForV3(yr: TaxYearRecord, setup: SetupConfig): TaxYearReco
     pte_election_active: safeStates.some((sf) => Boolean(sf.state_pte_elected)),
   };
 
+  const safeLeverDispositions = sanitizeLeverDispositions(yr.lever_dispositions);
+
   return {
     ...yr,
     tax_year: taxYear,
     record_mode: yr.record_mode === 'actuals' ? 'actuals' : 'forecast',
     is_locked_actuals: Boolean(yr.is_locked_actuals),
+    ...(safeLeverDispositions !== undefined ? { lever_dispositions: safeLeverDispositions } : {}),
     form_1040: safeForm1040,
     scorp_1120s: syncedScorp,
     dbp_and_retirement: safeDbp,
