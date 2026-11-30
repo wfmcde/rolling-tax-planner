@@ -553,11 +553,11 @@ export const DEFAULT_PROFILE_META = {
 
 export const TEST_PERSONA_META = {
   id: 'workspace-test-persona',
-  name: 'Summit Ridge Advisory, LLC (Jordan & Taylor Rivera)',
-  entity_name: 'Summit Ridge Advisory, LLC',
-  entity_ein: '74-3194820',
-  website: 'summitridge.example',
-  notes: 'Synthetic multi-user test persona (TX · Single-State · 401(k) · Born Mar 1965 & Nov 1968)',
+  name: 'Sample Advisory Entity (Taxpayer A & Spouse B)',
+  entity_name: 'Sample Advisory Entity',
+  entity_ein: '',
+  website: '',
+  notes: 'De-identified website sample profile (TX · Single-State · 401(k) · Born Mar 1965 & Nov 1968)',
 };
 
 export const BLANK_USER_META = {
@@ -584,8 +584,8 @@ Standard Deduction Method Elected | Form 1040 Line 15 Taxable Income: $225,000`;
 
 export const SAMPLE_TEST_PERSONA_QBO_PNL = `Advisory Retainers (TX)\t328,400.00
 Project Consulting (TX)\t116,800.00
-Officer Compensation - Jordan\t92,000.00
-Salaries & Wages - Taylor\t71,000.00
+Officer Compensation - Taxpayer A\t92,000.00
+Salaries & Wages - Spouse B\t71,000.00
 Employer 401(k) Match\t19,800.00
 Office Rent & Coworking\t24,600.00
 Payroll Taxes\t12,480.00
@@ -603,7 +603,7 @@ Corporate Credit Card\t3,420.00
 Member Draws\t(95,000.00)`;
 
 // ============================================================================
-// 3. Synthetic Test Persona Builder ("Jordan & Taylor Rivera" — TX)
+// 3. De-Identified Website Sample Builder ("Taxpayer A & Spouse B" — TX)
 // ============================================================================
 
 const ALL_PNL_LINE_IDS: PnlLineId[] = [
@@ -799,7 +799,7 @@ export function buildTestPersonaCadence(projectionYear: number): CadenceForecast
   }
   return {
     projection_year: projectionYear,
-    source_label: 'Summit Ridge Advisory, LLC — Synthetic Ledger',
+    source_label: 'Sample Advisory Entity — Synthetic Ledger',
     ledger_format: 'transaction_list',
     as_of_date: `${projectionYear}-10-31`,
     exp_smooth_alpha: 0.5,
@@ -848,8 +848,8 @@ export function createTestPersonaPlannerState(allScheduleItemIds: string[]): Pla
 
   const setup: SetupConfig = {
     filing_status: 'married_filing_jointly',
-    primary_name: 'Jordan Rivera',
-    spouse_name: 'Taylor Rivera',
+    primary_name: 'Taxpayer A',
+    spouse_name: 'Spouse B',
     primary_birth_year: 1965,
     spouse_birth_year: 1968,
     primary_profile: jordanProfile,

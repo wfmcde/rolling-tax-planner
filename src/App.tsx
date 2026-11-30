@@ -16,14 +16,17 @@ import {
   Menu,
   Printer,
   RotateCcw,
+  ShieldCheck,
   SlidersHorizontal,
   Upload,
+  UserCheck,
   X,
 } from 'lucide-react';
 import type {
   CadenceForecasterState,
   FormsCheckAcknowledgment,
   GuardrailAcknowledgment,
+  LocalIdentityOverlay,
   MultiProfileStore,
   NewProfileOptions,
   PlannerState,
@@ -65,7 +68,6 @@ import {
   applyImportedSnapshotToStore,
   buildFreshBlankUserRecord,
   buildFreshTestPersonaRecord,
-  buildProfileSnapshotFilename,
   clearPreImportBackup,
   deleteProfileFromStore,
   duplicateProfileInStore,
@@ -124,6 +126,15 @@ import { ProfileSwitcher } from './components/ProfileSwitcher';
 import { ProfilesManagerModal } from './components/ProfilesManagerModal';
 import { ImportSnapshotModal } from './components/ImportSnapshotModal';
 import { exportShadowTaxReturnXlsx } from './utils/shadowReturnExport';
+import {
+  DEIDENTIFIED_EXPORT_BADGE,
+  IDENTITY_OVERLAY_TEMPLATE_FILENAME,
+  buildDeidentifiedSnapshotFilename,
+  buildIdentityOverlayTemplateJson,
+  hasActiveIdentityOverlay,
+  parseIdentityOverlayJson,
+  resolveOverlayDisplayIdentity,
+} from './utils/exportImport';
 import { PrintExportContext } from './context/PrintExportContext';
 
 const TAB_LABELS: Record<WorkspaceTab, string> = {
@@ -1442,20 +1453,108 @@ export function App() {
   };
 
   const handleExportSingleProfile = (profile: TaxProfileRecord) => {
-    const filename = buildProfileSnapshotFilename(profile);
+    const filename = buildDeidentifiedSnapshotFilename();
     triggerJsonDownload(serializeSingleProfileBackup(profile), filename);
     setImportNotice({
       type: 'ok',
-      text: `Exported snapshot ${filename} (v3.0).`,
+      text: `Exported de-identified snapshot ${filename} (${DEIDENTIFIED_EXPORT_BADGE}).`,
     });
   };
 
   const handleExportAllProfiles = () => {
     const stamp = new Date().toISOString().slice(0, 10);
-    triggerJsonDownload(
-      serializeAllProfilesBackup(profileStore),
-      `rolling-tax-planner-all-profiles-${stamp}.json`
-    );
+    const filename = `deidentified-tax-plan-all-profiles-${stamp}.json`;
+    triggerJsonDownload(serializeAllProfilesBackup(profileStore), filename);
+    setImportNotice({
+      type: 'ok',
+      text: `Exported de-identified bundle ${filename} (${DEIDENTIFIED_EXPORT_BADGE}).`,
+    });
+  };
+
+  // Optional Local-Only Identity Overlay (strictly in-memory React state — NEVER persisted to localStorage or Export JSON)
+  const [localIdentityOverlay, setLocalIdentityOverlay] = useState<LocalIdentityOverlay | null>(
+    null
+  );
+  const [overlayMenuOpen, setOverlayMenuOpen] = useState(false);
+  const overlayMenuRef = useRef<HTMLDivElement | null>(null);
+  const overlayInputRef = useRef<HTMLInputElement | null>(null);
+
+  const overlayIdentity = useMemo(
+    () =>
+      resolveOverlayDisplayIdentity(
+        state.setup,
+        activeProfile.entity_name || activeProfile.name,
+        state.setup.business_ein || activeProfile.entity_ein || '',
+        localIdentityOverlay
+      ),
+    [state.setup, activeProfile.entity_name, activeProfile.name, activeProfile.entity_ein, localIdentityOverlay]
+  );
+
+  useEffect(() => {
+    if (!overlayMenuOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (overlayMenuRef.current && !overlayMenuRef.current.contains(e.target as Node)) {
+        setOverlayMenuOpen(false);
+      }
+    };
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOverlayMenuOpen(false);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleEsc);
+    };
+  }, [overlayMenuOpen]);
+
+  const handleDownloadIdentityOverlayTemplate = () => {
+    setOverlayMenuOpen(false);
+    triggerJsonDownload(buildIdentityOverlayTemplateJson(), IDENTITY_OVERLAY_TEMPLATE_FILENAME);
+    setImportNotice({
+      type: 'ok',
+      text: `Downloaded ${IDENTITY_OVERLAY_TEMPLATE_FILENAME}. Populate fields locally and load in browser memory only (never saved to Export JSON).`,
+    });
+  };
+
+  const handleLoadIdentityOverlayFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    setOverlayMenuOpen(false);
+    if (!file) return;
+    try {
+      const rawText = await file.text();
+      const { overlay, populatedFieldCount } = parseIdentityOverlayJson(rawText);
+      if (populatedFieldCount === 0) {
+        setLocalIdentityOverlay(null);
+        setImportNotice({
+          type: 'ok',
+          text: `Loaded ${file.name} with no populated fields — keeping neutral display labels.`,
+        });
+        return;
+      }
+      setLocalIdentityOverlay(overlay);
+      setImportNotice({
+        type: 'ok',
+        text: `Loaded local identity overlay from ${file.name} (${populatedFieldCount} ${
+          populatedFieldCount === 1 ? 'field' : 'fields'
+        }) in browser memory only — never written to Export JSON.`,
+      });
+    } catch (err) {
+      setImportNotice({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Unable to parse local identity overlay JSON.',
+      });
+    }
+  };
+
+  const handleClearIdentityOverlay = () => {
+    setOverlayMenuOpen(false);
+    setLocalIdentityOverlay(null);
+    setImportNotice({
+      type: 'ok',
+      text: 'Cleared local identity overlay — reverted display and PDF headers to baseline/neutral labels.',
+    });
   };
 
   const [exportingShadowReturn, setExportingShadowReturn] = useState(false);
@@ -1516,9 +1615,16 @@ export function App() {
     });
 
     const pdfMeta = {
-      profileName: activeProfile.name,
-      ein: state.setup.business_ein?.trim() || undefined,
+      profileName: overlayIdentity.isOverlayActive
+        ? overlayIdentity.profileHeaderTitle
+        : activeProfile.name,
+      ein:
+        (overlayIdentity.isOverlayActive && overlayIdentity.entityEin) ||
+        state.setup.business_ein?.trim() ||
+        undefined,
       website: state.setup.business_website?.trim() || undefined,
+      addressLine: overlayIdentity.addressLine || undefined,
+      cpaFirmName: overlayIdentity.cpaFirmName || undefined,
       screenTitle: TAB_LABELS[activeTab],
       activeTabId: activeTab,
       selectedYear,
@@ -1875,9 +1981,16 @@ export function App() {
       }
 
       const result = exportAllScreensToVectorPdf(sections, {
-        profileName: activeProfile.name,
-        ein: state.setup.business_ein?.trim() || undefined,
+        profileName: overlayIdentity.isOverlayActive
+          ? overlayIdentity.profileHeaderTitle
+          : activeProfile.name,
+        ein:
+          (overlayIdentity.isOverlayActive && overlayIdentity.entityEin) ||
+          state.setup.business_ein?.trim() ||
+          undefined,
         website: state.setup.business_website?.trim() || undefined,
+        addressLine: overlayIdentity.addressLine || undefined,
+        cpaFirmName: overlayIdentity.cpaFirmName || undefined,
         selectedYear,
         windowLabel: `${state.setup.forecast_years[0]}–${state.setup.forecast_years[state.setup.forecast_years.length - 1]}`,
         sandboxLabel:
@@ -2026,10 +2139,17 @@ export function App() {
         <button
           type="button"
           onClick={handleExportJson}
-          className="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-50 rounded-md transition-colors whitespace-nowrap"
+          title={DEIDENTIFIED_EXPORT_BADGE}
+          className="w-full flex items-center justify-between gap-2 px-3 py-2 text-xs font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-50 rounded-md transition-colors whitespace-nowrap"
         >
-          <Download className="w-3.5 h-3.5 text-slate-400" />
-          Export Profile JSON
+          <span className="flex items-center gap-2">
+            <Download className="w-3.5 h-3.5 text-slate-400" />
+            Export Profile JSON
+          </span>
+          <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-[9px] font-semibold text-emerald-800">
+            <ShieldCheck className="w-2.5 h-2.5" />
+            De-ID
+          </span>
         </button>
         <button
           type="button"
@@ -2070,6 +2190,13 @@ export function App() {
         type="file"
         accept="application/json,.json"
         onChange={handleImportJson}
+        className="hidden"
+      />
+      <input
+        ref={overlayInputRef}
+        type="file"
+        accept="application/json,.json"
+        onChange={handleLoadIdentityOverlayFile}
         className="hidden"
       />
       {/* Desktop Fixed Sidebar */}
@@ -2154,6 +2281,10 @@ export function App() {
               <ProfileSwitcher
                 profiles={profileStore.profiles}
                 activeProfile={activeProfile}
+                displayNameOverride={
+                  overlayIdentity.isOverlayActive ? overlayIdentity.profileHeaderTitle : undefined
+                }
+                hasIdentityOverlay={overlayIdentity.isOverlayActive}
                 onSwitchProfile={handleSwitchProfile}
                 onOpenNewProfile={() => setProfilesModalMode('create')}
                 onOpenManageProfiles={() => setProfilesModalMode('list')}
@@ -2269,15 +2400,24 @@ export function App() {
                   {isExportingAllScreens ? 'Building…' : 'All PDF'}
                 </span>
               </button>
-              <button
-                type="button"
-                onClick={handleExportJson}
-                title="Export active profile as a v3.0 JSON snapshot"
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 hover:border-slate-300 transition-colors whitespace-nowrap"
-              >
-                <Download className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-                <span className="hidden sm:inline">Export JSON</span>
-              </button>
+              <div className="inline-flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={handleExportJson}
+                  title={DEIDENTIFIED_EXPORT_BADGE}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 hover:border-slate-300 transition-colors whitespace-nowrap"
+                >
+                  <Download className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                  <span className="hidden sm:inline">Export JSON</span>
+                  <span
+                    title={DEIDENTIFIED_EXPORT_BADGE}
+                    className="hidden xl:inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-[10px] font-medium text-emerald-800"
+                  >
+                    <ShieldCheck className="w-3 h-3 text-emerald-700 shrink-0" />
+                    De-Identified
+                  </span>
+                </button>
+              </div>
               <button
                 type="button"
                 onClick={() => importInputRef.current?.click()}
@@ -2287,6 +2427,115 @@ export function App() {
                 <Upload className="w-3.5 h-3.5 text-slate-500 shrink-0" />
                 <span className="hidden sm:inline">Import JSON</span>
               </button>
+
+              {/* V5-04: Compact Local Identity Overlay Control (In-Memory Only) */}
+              <div ref={overlayMenuRef} className="relative">
+                <button
+                  type="button"
+                  onClick={() => setOverlayMenuOpen((v) => !v)}
+                  aria-haspopup="menu"
+                  aria-expanded={overlayMenuOpen}
+                  title={
+                    hasActiveIdentityOverlay(localIdentityOverlay)
+                      ? 'Local Identity Overlay active in memory only (never persisted to Export JSON)'
+                      : 'Optional Local Identity Overlay — load real names/entity headers in memory only for screen & CPA PDF exports'
+                  }
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap ${
+                    hasActiveIdentityOverlay(localIdentityOverlay)
+                      ? 'bg-indigo-50 text-indigo-900 border-indigo-300 hover:bg-indigo-100/80'
+                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50 hover:border-slate-300'
+                  }`}
+                >
+                  <UserCheck
+                    className={`w-3.5 h-3.5 shrink-0 ${
+                      hasActiveIdentityOverlay(localIdentityOverlay)
+                        ? 'text-indigo-700'
+                        : 'text-slate-500'
+                    }`}
+                  />
+                  <span className="hidden 2xl:inline">
+                    {hasActiveIdentityOverlay(localIdentityOverlay)
+                      ? 'Identity Overlay: On'
+                      : 'Identity Overlay'}
+                  </span>
+                  <ChevronDown className="w-3 h-3 opacity-70 shrink-0" />
+                </button>
+
+                {overlayMenuOpen && (
+                  <div
+                    role="menu"
+                    className="absolute right-0 top-full mt-1.5 w-80 rounded-lg border border-slate-200 bg-white shadow-lg py-1.5 z-40"
+                  >
+                    <div className="px-3 py-2 border-b border-slate-100">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-slate-900">
+                          Local Identity Overlay
+                        </span>
+                        <span className="px-1.5 py-0.5 rounded bg-slate-100 text-[10px] font-medium text-slate-600">
+                          In-Memory Only
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-500 mt-1 leading-snug">
+                        Populates real names &amp; entity headers on screen and CPA PDF exports without writing PII into browser storage or Export JSON.
+                      </p>
+                      <div className="mt-1.5 inline-flex items-center gap-1 text-[10px] font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded px-1.5 py-0.5">
+                        <ShieldCheck className="w-3 h-3 shrink-0" />
+                        {DEIDENTIFIED_EXPORT_BADGE}
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={handleDownloadIdentityOverlayTemplate}
+                      className="w-full px-3 py-2 text-left text-xs text-slate-800 hover:bg-slate-50 flex items-start gap-2.5 transition-colors"
+                    >
+                      <Download className="w-3.5 h-3.5 text-slate-500 mt-0.5 shrink-0" />
+                      <div>
+                        <div className="font-semibold text-slate-900">
+                          Download Overlay Template
+                        </div>
+                        <div className="text-[11px] text-slate-500 font-mono">
+                          {IDENTITY_OVERLAY_TEMPLATE_FILENAME}
+                        </div>
+                      </div>
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setOverlayMenuOpen(false);
+                        overlayInputRef.current?.click();
+                      }}
+                      className="w-full px-3 py-2 text-left text-xs text-slate-800 hover:bg-teal-50/70 flex items-start gap-2.5 border-t border-slate-100 transition-colors"
+                    >
+                      <Upload className="w-3.5 h-3.5 text-teal-800 mt-0.5 shrink-0" />
+                      <div>
+                        <div className="font-semibold text-teal-900">
+                          Load Local Overlay JSON
+                        </div>
+                        <div className="text-[11px] text-slate-500">
+                          Session memory only · never persisted to exports
+                        </div>
+                      </div>
+                    </button>
+
+                    {hasActiveIdentityOverlay(localIdentityOverlay) && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={handleClearIdentityOverlay}
+                        className="w-full px-3 py-2 text-left text-xs text-red-700 hover:bg-red-50 flex items-center gap-2.5 border-t border-slate-100 transition-colors font-medium"
+                      >
+                        <X className="w-3.5 h-3.5 shrink-0" />
+                        Clear Overlay (Revert to Neutral Labels)
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+
               <button
                 type="button"
                 onClick={() => setShowRollModal(true)}
@@ -2296,6 +2545,49 @@ export function App() {
               </button>
             </div>
           </header>
+
+          {/* Active In-Memory Local Identity Overlay Strip (Session Only, Never Exported) */}
+          {overlayIdentity.isOverlayActive && (
+            <div
+              role="status"
+              className="bg-indigo-50/90 border-b border-indigo-200 px-4 sm:px-6 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs text-indigo-950"
+            >
+              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 min-w-0">
+                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-indigo-200/70 text-[10px] font-bold uppercase tracking-wide text-indigo-950 shrink-0">
+                  Local Identity Overlay
+                </span>
+                <span className="font-semibold text-slate-900 truncate">
+                  {overlayIdentity.profileHeaderTitle}
+                </span>
+                {overlayIdentity.entityEin && (
+                  <span className="font-mono text-[11px] text-slate-700">
+                    EIN {overlayIdentity.entityEin}
+                  </span>
+                )}
+                {overlayIdentity.addressLine && (
+                  <span className="hidden md:inline text-[11px] text-slate-600 truncate">
+                    · {overlayIdentity.addressLine}
+                  </span>
+                )}
+                {overlayIdentity.cpaFirmName && (
+                  <span className="hidden lg:inline text-[11px] text-teal-900 font-medium">
+                    · CPA: {overlayIdentity.cpaFirmName}
+                  </span>
+                )}
+                <span className="text-[10px] text-indigo-800/80">
+                  (In-memory only · excluded from Export JSON)
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={handleClearIdentityOverlay}
+                className="inline-flex items-center gap-1 px-2.5 py-0.5 text-[11px] font-semibold text-indigo-950 bg-white border border-indigo-300 rounded hover:bg-indigo-100/70 transition-colors whitespace-nowrap shrink-0"
+              >
+                <X className="w-3 h-3" />
+                Clear Overlay
+              </button>
+            </div>
+          )}
 
           {/* Inline Snapshot Export / Import Toast Alert */}
           {importNotice && (
@@ -2348,13 +2640,28 @@ export function App() {
           <div className="print-screen-banner">
             <div className="min-w-0">
               <div className="text-[13px] font-bold text-slate-950 tracking-tight leading-tight">
-                {activeProfile.name}
-                {state.setup.business_ein?.trim() ? (
+                {overlayIdentity.isOverlayActive
+                  ? overlayIdentity.profileHeaderTitle
+                  : activeProfile.name}
+                {((overlayIdentity.isOverlayActive && overlayIdentity.entityEin) ||
+                  state.setup.business_ein?.trim()) ? (
                   <span className="ml-2 font-mono font-normal text-[10px] text-slate-600">
-                    EIN {state.setup.business_ein.trim()}
+                    EIN{' '}
+                    {(overlayIdentity.isOverlayActive && overlayIdentity.entityEin) ||
+                      state.setup.business_ein?.trim()}
                   </span>
                 ) : null}
               </div>
+              {(overlayIdentity.addressLine || overlayIdentity.cpaFirmName) && (
+                <div className="text-[10px] text-slate-600 mt-0.5">
+                  {[
+                    overlayIdentity.addressLine || null,
+                    overlayIdentity.cpaFirmName ? `CPA Firm: ${overlayIdentity.cpaFirmName}` : null,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </div>
+              )}
               <div className="text-[10px] text-slate-600 mt-0.5">
                 <span className="font-semibold text-slate-800">{TAB_LABELS[activeTab]}</span>
                 {' · '}
@@ -2427,6 +2734,10 @@ export function App() {
               onResetSandboxMode={handleResetSandboxMode}
               onUpdateSetup={handleUpdateSetup}
               onReprojectForecast={handleReprojectForecast}
+              identityOverlay={localIdentityOverlay}
+              onDownloadIdentityOverlayTemplate={handleDownloadIdentityOverlayTemplate}
+              onTriggerLoadIdentityOverlay={() => overlayInputRef.current?.click()}
+              onClearIdentityOverlay={handleClearIdentityOverlay}
             />
           )}
 
@@ -2449,6 +2760,7 @@ export function App() {
               onNavigate={setActiveTab}
               onExportShadowReturn={handleExportShadowReturn}
               exportingShadowReturn={exportingShadowReturn}
+              identityOverlay={localIdentityOverlay}
             />
           )}
 
@@ -2617,6 +2929,7 @@ export function App() {
             computedYears={computed}
             entityName={entityName}
             entityEin={entityEin}
+            identityOverlay={localIdentityOverlay}
             reportMeta={horizonReportMeta}
             issues={issues}
             guardrailAcknowledgments={state.guardrail_acknowledgments ?? {}}

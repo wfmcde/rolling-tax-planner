@@ -914,3 +914,17 @@ export interface MultiProfileStore {
   profiles: TaxProfileRecord[];
 }
 
+/**
+ * Optional local-only identity overlay loaded into browser memory (React state only).
+ * Never persisted to localStorage, profile stores, committed sample profiles, or Export JSON snapshots.
+ */
+export interface LocalIdentityOverlay {
+  taxpayer_a_name?: string;
+  taxpayer_b_name?: string;
+  entity_legal_name?: string;
+  ein_masked?: string;
+  address_line?: string;
+  cpa_firm_name?: string;
+}
+
+

@@ -33,6 +33,7 @@ import type {
   ComputedTaxYear,
   GlCapitalContributionSummary,
   GuardrailAcknowledgment,
+  LocalIdentityOverlay,
   PayeeAliasMatchType,
   PayeeAliasRule,
   PlanningGoalGuardrail,
@@ -107,6 +108,7 @@ interface TransactionCadenceViewProps {
   onNavigate: (tab: WorkspaceTab) => void;
   onExportShadowReturn?: () => void;
   exportingShadowReturn?: boolean;
+  identityOverlay?: LocalIdentityOverlay | null;
 }
 
 interface PendingLedgerImportPreview {
@@ -232,6 +234,7 @@ export const TransactionCadenceView: React.FC<TransactionCadenceViewProps> = ({
   onNavigate,
   onExportShadowReturn,
   exportingShadowReturn,
+  identityOverlay,
 }) => {
   const [activeEdit, setActiveEdit] = useState<ActiveInlineEdit | null>(null);
   const [cellValidationError, setCellValidationError] = useState<{
@@ -4077,6 +4080,7 @@ export const TransactionCadenceView: React.FC<TransactionCadenceViewProps> = ({
           computedYears={computedYears}
           entityName={entityName}
           entityEin={entityEin}
+          identityOverlay={identityOverlay}
           reportMeta={cpaReportMeta}
           issues={issues}
           guardrailAcknowledgments={guardrailAcknowledgments}

@@ -320,6 +320,7 @@ export const ProfilesManagerModal: React.FC<ProfilesManagerModalProps> = ({
                 <button
                   type="button"
                   onClick={onExportAllProfiles}
+                  title="De-Identified Export — No SSNs, EINs, or Addresses Included"
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 transition-colors"
                 >
                   <Download className="w-3.5 h-3.5 text-slate-500" />
@@ -659,7 +660,7 @@ export const ProfilesManagerModal: React.FC<ProfilesManagerModalProps> = ({
                             <button
                               type="button"
                               onClick={() => onExportSingleProfile(profile)}
-                              title="Export JSON backup for this profile"
+                              title="De-Identified Export — No SSNs, EINs, or Addresses Included"
                               className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-100"
                             >
                               <Download className="w-3.5 h-3.5 text-slate-400" />

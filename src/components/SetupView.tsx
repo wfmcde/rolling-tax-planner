@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   Check,
   CheckCircle2,
+  Download,
   FlaskConical,
   HelpCircle,
   Loader2,
@@ -12,6 +13,7 @@ import {
   ShieldCheck,
   Sparkles,
   Trash2,
+  Upload,
   UserCheck,
   UserPlus,
   X,
@@ -20,6 +22,7 @@ import type {
   DeductionMethod,
   EntityType,
   FilingStatus,
+  LocalIdentityOverlay,
   PersonProfile,
   ProvenanceField,
   SetupConfig,
@@ -27,6 +30,11 @@ import type {
   TaxYearRecord,
   WorkspaceProfileMode,
 } from '../types/tax';
+import {
+  DEIDENTIFIED_EXPORT_BADGE,
+  IDENTITY_OVERLAY_TEMPLATE_FILENAME,
+  hasActiveIdentityOverlay,
+} from '../utils/exportImport';
 import {
   DEFAULT_SS_COLA_2027_RATE,
   DEFAULT_SS_COLA_FORWARD_RATE,
@@ -67,6 +75,10 @@ interface SetupViewProps {
   onResetSandboxMode: (mode: 'test_persona' | 'blank_user') => void;
   onUpdateSetup: (next: SetupConfig) => void;
   onReprojectForecast: () => void;
+  identityOverlay?: LocalIdentityOverlay | null;
+  onDownloadIdentityOverlayTemplate?: () => void;
+  onTriggerLoadIdentityOverlay?: () => void;
+  onClearIdentityOverlay?: () => void;
 }
 
 interface AiIntakeResponse {
@@ -89,6 +101,10 @@ export const SetupView: React.FC<SetupViewProps> = ({
   onResetSandboxMode,
   onUpdateSetup,
   onReprojectForecast,
+  identityOverlay,
+  onDownloadIdentityOverlayTemplate,
+  onTriggerLoadIdentityOverlay,
+  onClearIdentityOverlay,
 }) => {
   const [intakeText, setIntakeText] = useState('');
   const [loadingIntake, setLoadingIntake] = useState(false);
@@ -348,6 +364,99 @@ export const SetupView: React.FC<SetupViewProps> = ({
           )}
         </div>
       </div>
+
+      {/* V5-04: De-Identified Export & Optional Local-Only Identity Overlay (In-Memory Only) */}
+      {(onDownloadIdentityOverlayTemplate || onTriggerLoadIdentityOverlay) && (
+        <div className="bg-white border border-slate-200 rounded-lg p-4">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5 min-w-0">
+              <div className="w-8 h-8 rounded-md bg-slate-100 text-teal-800 flex items-center justify-center shrink-0 mt-0.5">
+                <ShieldCheck className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="text-xs font-semibold text-slate-900">
+                    Local Identity Overlay (In-Memory Only)
+                  </h2>
+                  <span
+                    title={DEIDENTIFIED_EXPORT_BADGE}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-emerald-200 bg-emerald-50 text-[10px] font-medium text-emerald-800"
+                  >
+                    {DEIDENTIFIED_EXPORT_BADGE}
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-500 mt-0.5 leading-snug">
+                  Export JSON automatically scrubs SSNs, EINs, addresses, and legal names into neutral labels (Taxpayer A, Spouse B, Operating Entity). Load an optional local overlay JSON in browser memory only to display real names/entity headers on screen and on CPA Horizon Summary PDF exports — never persisted to exports or storage.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {onDownloadIdentityOverlayTemplate && (
+                <button
+                  type="button"
+                  onClick={onDownloadIdentityOverlayTemplate}
+                  title={`Download ${IDENTITY_OVERLAY_TEMPLATE_FILENAME}`}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 transition-colors whitespace-nowrap"
+                >
+                  <Download className="w-3.5 h-3.5 text-slate-500" />
+                  Download Overlay Template
+                </button>
+              )}
+              {onTriggerLoadIdentityOverlay && (
+                <button
+                  type="button"
+                  onClick={onTriggerLoadIdentityOverlay}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-teal-900 bg-teal-50 border border-teal-200 rounded-md hover:bg-teal-100 transition-colors whitespace-nowrap"
+                >
+                  <Upload className="w-3.5 h-3.5 text-teal-800" />
+                  Load Local Overlay JSON
+                </button>
+              )}
+              {hasActiveIdentityOverlay(identityOverlay) && onClearIdentityOverlay && (
+                <button
+                  type="button"
+                  onClick={onClearIdentityOverlay}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 border border-slate-300 rounded-md hover:bg-slate-200 transition-colors whitespace-nowrap"
+                >
+                  <X className="w-3.5 h-3.5 text-slate-500" />
+                  Clear Overlay
+                </button>
+              )}
+            </div>
+          </div>
+
+          {hasActiveIdentityOverlay(identityOverlay) && (
+            <div className="mt-3 pt-2.5 border-t border-slate-100 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-700">
+              <span className="font-semibold text-indigo-900">Active In-Memory Overlay:</span>
+              {identityOverlay.entity_legal_name && (
+                <span>
+                  Entity: <strong className="font-semibold text-slate-900">{identityOverlay.entity_legal_name}</strong>
+                </span>
+              )}
+              {identityOverlay.taxpayer_a_name && (
+                <span>
+                  Taxpayer A: <strong className="font-semibold text-slate-900">{identityOverlay.taxpayer_a_name}</strong>
+                </span>
+              )}
+              {identityOverlay.taxpayer_b_name && (
+                <span>
+                  Spouse B: <strong className="font-semibold text-slate-900">{identityOverlay.taxpayer_b_name}</strong>
+                </span>
+              )}
+              {identityOverlay.ein_masked && (
+                <span className="font-mono">EIN: {identityOverlay.ein_masked}</span>
+              )}
+              {identityOverlay.address_line && (
+                <span>Address: {identityOverlay.address_line}</span>
+              )}
+              {identityOverlay.cpa_firm_name && (
+                <span>CPA Firm: {identityOverlay.cpa_firm_name}</span>
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Guided Natural-Language AI Intake (Module 4 §2) */}
       <div className="bg-white border border-slate-200 rounded-lg p-5">

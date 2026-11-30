@@ -17,6 +17,8 @@ import {
 interface ProfileSwitcherProps {
   profiles: TaxProfileRecord[];
   activeProfile: TaxProfileRecord;
+  displayNameOverride?: string;
+  hasIdentityOverlay?: boolean;
   onSwitchProfile: (profileId: string) => void;
   onOpenNewProfile: () => void;
   onOpenManageProfiles: () => void;
@@ -25,6 +27,8 @@ interface ProfileSwitcherProps {
 export const ProfileSwitcher: React.FC<ProfileSwitcherProps> = ({
   profiles,
   activeProfile,
+  displayNameOverride,
+  hasIdentityOverlay = false,
   onSwitchProfile,
   onOpenNewProfile,
   onOpenManageProfiles,
@@ -99,8 +103,18 @@ export const ProfileSwitcher: React.FC<ProfileSwitcherProps> = ({
           )}
         </div>
         <div className="min-w-0 flex-1">
-          <div className="text-xs font-semibold text-slate-900 truncate leading-tight">
-            {activeProfile.name}
+          <div className="flex items-center gap-1.5 min-w-0">
+            <span className="text-xs font-semibold text-slate-900 truncate leading-tight">
+              {displayNameOverride || activeProfile.name}
+            </span>
+            {hasIdentityOverlay && (
+              <span
+                title="Local Identity Overlay active in memory only"
+                className="shrink-0 px-1 py-0.5 text-[9px] font-semibold uppercase tracking-wide rounded bg-indigo-50 text-indigo-800 border border-indigo-200"
+              >
+                Overlay
+              </span>
+            )}
           </div>
           <div className="text-[11px] text-slate-500 truncate leading-tight font-mono">
             {activeEntitySummary} · {getFilingStatusShortLabel(activeProfile.state.setup.filing_status)} · {activeTaxYear}

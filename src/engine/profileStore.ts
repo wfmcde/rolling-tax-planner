@@ -35,6 +35,10 @@ import {
   createTestPersonaPlannerState,
   sanitizeDemoBaselineState,
 } from '../data/profiles';
+import {
+  deidentifyProfileForExport,
+  type DeidentifyExportOptions,
+} from '../utils/exportImport';
 
 /** Dedicated isolated storage key for the user's real "My Profile" workspace (never overwritten by test modes) */
 export const MY_PROFILE_STORAGE_KEY = 'rolling-tax-planner-my-profile-v1';
@@ -118,6 +122,7 @@ export interface ProfileSnapshotEnvelope {
   schemaVersion: typeof PROFILE_SNAPSHOT_SCHEMA_VERSION;
   exportedAt: string;
   app: typeof PROFILE_SNAPSHOT_APP_ID;
+  deidentified?: boolean;
   profile: TaxProfileRecord;
 }
 
@@ -1285,18 +1290,21 @@ export function deleteProfileFromStore(
 
 export function serializeSingleProfileBackup(
   profile: TaxProfileRecord,
-  exportedAt: string = new Date().toISOString()
+  exportedAt: string = new Date().toISOString(),
+  options?: DeidentifyExportOptions
 ): string {
   const cloned = deepClone(profile);
   const reconciledProfile: TaxProfileRecord = {
     ...cloned,
     state: reconcileDerivedPlannerState(cloned.state),
   };
+  const deidentifiedProfile = deidentifyProfileForExport(reconciledProfile, options);
   const envelope: ProfileSnapshotEnvelope = {
     schemaVersion: PROFILE_SNAPSHOT_SCHEMA_VERSION,
     exportedAt,
     app: PROFILE_SNAPSHOT_APP_ID,
-    profile: reconciledProfile,
+    deidentified: true,
+    profile: deidentifiedProfile,
   };
   return JSON.stringify(envelope, null, 2);
 }
@@ -1306,18 +1314,21 @@ export const serializeProfileSnapshot = serializeSingleProfileBackup;
 export function serializeAllProfilesBackup(store: MultiProfileStore): string {
   const reconciledProfiles = store.profiles.map((p) => {
     const cloned = deepClone(p);
-    return {
+    const reconciled: TaxProfileRecord = {
       ...cloned,
       state: reconcileDerivedPlannerState(cloned.state),
     };
+    return deidentifyProfileForExport(reconciled);
   });
+  const nowIso = new Date().toISOString();
   return JSON.stringify(
     {
       schemaVersion: PROFILE_SNAPSHOT_SCHEMA_VERSION,
       app: PROFILE_SNAPSHOT_APP_ID,
       format: 'rolling-tax-planner-backup-v1',
-      exportedAt: new Date().toISOString(),
-      exported_at: new Date().toISOString(),
+      deidentified: true,
+      exportedAt: nowIso,
+      exported_at: nowIso,
       active_profile_id: store.active_profile_id,
       profiles: reconciledProfiles,
     },

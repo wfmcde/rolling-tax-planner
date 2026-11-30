@@ -3,6 +3,7 @@ import { AlertTriangle, CheckCircle2, Download, FileSpreadsheet, Printer, X } fr
 import type {
   ComputedTaxYear,
   GuardrailAcknowledgment,
+  LocalIdentityOverlay,
   PnlBalanceSheetState,
   SetupConfig,
   ValidationIssue,
@@ -34,6 +35,7 @@ import {
 } from '../engine/validator';
 import { getSetupStates } from '../utils/setupHelpers';
 import { formatCurrency, formatCurrencyExact } from '../utils/format';
+import { resolveOverlayDisplayIdentity } from '../utils/exportImport';
 
 function round2(n: number): number {
   return Math.round(n * 100) / 100;
@@ -145,6 +147,7 @@ export interface StandaloneHtmlParams {
   spouseName: string;
   generatedOn: string;
   meta: CpaPackageMetadata;
+  identityOverlay?: LocalIdentityOverlay | null;
   horizonSummary?: CpaHorizonSummaryTable | null;
   pnlRecon?: PnlHorizonReconciliation | null;
   basisRows: {
@@ -188,6 +191,7 @@ export function buildStandalonePrintHtml({
   spouseName,
   generatedOn,
   meta,
+  identityOverlay,
   horizonSummary: providedHorizonSummary,
   pnlRecon: providedPnlRecon,
   basisRows,
@@ -202,7 +206,14 @@ export function buildStandalonePrintHtml({
   const sCode = secondaryStateCode || 'State 2';
   const isMfj = setup.filing_status === 'married_filing_jointly';
   const priorYearLabel = `${pnlState.projection_year - 1} Filed`;
-  const labels = getCpaEntityLabels(setup, primaryName, spouseName, computed);
+  const resolvedId = resolveOverlayDisplayIdentity(setup, entityName, entityEin, identityOverlay);
+  const effectiveEntityName = resolvedId.isOverlayActive ? resolvedId.entityName : entityName;
+  const effectiveEntityEin = resolvedId.isOverlayActive ? resolvedId.entityEin : entityEin;
+  const effectivePrimaryName = resolvedId.isOverlayActive ? resolvedId.primaryName : primaryName;
+  const effectiveSpouseName = resolvedId.isOverlayActive ? resolvedId.spouseName : spouseName;
+  const overlayAddressLine = resolvedId.addressLine;
+  const overlayCpaFirmName = resolvedId.cpaFirmName;
+  const labels = getCpaEntityLabels(setup, effectivePrimaryName, effectiveSpouseName, computed);
   const horizonSummary =
     providedHorizonSummary !== undefined
       ? providedHorizonSummary
@@ -216,7 +227,7 @@ export function buildStandalonePrintHtml({
       ? computePnlVsHorizonReconciliation(pnlState, computed, computedYears, setup)
       : null;
   const entityMetaParts = [
-    entityEin.trim() ? `<span class="mono">EIN ${e(entityEin.trim())}</span>` : '',
+    effectiveEntityEin.trim() ? `<span class="mono">EIN ${e(effectiveEntityEin.trim())}</span>` : '',
     `Tax Year ${e(pnlState.projection_year)}`,
     `Filing: ${e(labels.filingStatusLabel)}${labels.activeStatesLabel ? ` · ${e(labels.activeStatesLabel)}` : ''}`,
     `Ownership: ${e(labels.ownershipLabel)}`,
@@ -1156,7 +1167,7 @@ export function buildStandalonePrintHtml({
       }
       <div class="brand-bar">
         <div>
-          <span class="brand-strong">${e(meta.preparedBy)}</span>
+          <span class="brand-strong">${e(overlayCpaFirmName ? `${meta.preparedBy} · Prepared for ${overlayCpaFirmName}` : meta.preparedBy)}</span>
           ${meta.website ? `&nbsp;&middot;&nbsp;<span class="brand-site">${e(meta.website)}</span>` : ''}
         </div>
         <div><strong>Module:</strong> ${e(meta.moduleName)}</div>
@@ -1165,10 +1176,15 @@ export function buildStandalonePrintHtml({
       <div class="header-main">
         <div>
           <p class="eyebrow">${e(labels.packageEyebrow)}</p>
-          <h1>${e(entityName)}</h1>
+          <h1>${e(effectiveEntityName)}</h1>
           <div class="entity-meta">
             ${entityMetaParts.join('&nbsp;&middot;&nbsp;')}
           </div>
+          ${
+            overlayAddressLine
+              ? `<div class="entity-meta" style="margin-top:2px;color:#64748b;">${e(overlayAddressLine)}</div>`
+              : ''
+          }
         </div>
         <div class="header-right">
           <div>
@@ -1510,6 +1526,7 @@ interface CpaPrintPackageModalProps {
   computedYears?: ComputedTaxYear[];
   entityName: string;
   entityEin: string;
+  identityOverlay?: LocalIdentityOverlay | null;
   reportMeta?: CpaReportMetadata;
   moduleName?: string;
   forecastAssumptions?: string;
@@ -1529,6 +1546,7 @@ export const CpaPrintPackageModal: React.FC<CpaPrintPackageModalProps> = ({
   computedYears,
   entityName,
   entityEin,
+  identityOverlay,
   reportMeta,
   moduleName,
   forecastAssumptions,
@@ -1540,7 +1558,14 @@ export const CpaPrintPackageModal: React.FC<CpaPrintPackageModalProps> = ({
   onSyncHorizon,
   onClose,
 }) => {
-  const { primaryName, spouseName } = getPersonNames(setup);
+  const baseNames = getPersonNames(setup);
+  const resolvedId = resolveOverlayDisplayIdentity(setup, entityName, entityEin, identityOverlay);
+  const primaryName = resolvedId.isOverlayActive ? resolvedId.primaryName : baseNames.primaryName;
+  const spouseName = resolvedId.isOverlayActive ? resolvedId.spouseName : baseNames.spouseName;
+  const displayEntityName = resolvedId.isOverlayActive ? resolvedId.entityName : entityName;
+  const displayEntityEin = resolvedId.isOverlayActive ? resolvedId.entityEin : entityEin;
+  const overlayAddressLine = resolvedId.addressLine;
+  const overlayCpaFirmName = resolvedId.cpaFirmName;
   const { primaryStateCode, secondaryStateCode } = getSetupStates(setup);
   const pCode = primaryStateCode || 'State 1';
   const sCode = secondaryStateCode || 'State 2';
@@ -1559,7 +1584,7 @@ export const CpaPrintPackageModal: React.FC<CpaPrintPackageModalProps> = ({
         setup
       )
     : undefined;
-  const meta = buildCpaPackageMetadata(setup, pnlState, computed, entityName, entityEin, {
+  const meta = buildCpaPackageMetadata(setup, pnlState, computed, displayEntityName, displayEntityEin, {
     ...reportMeta,
     activeGoals: reconciledReportGoals,
     moduleName: reportMeta?.moduleName ?? moduleName,
@@ -1671,12 +1696,13 @@ export const CpaPrintPackageModal: React.FC<CpaPrintPackageModalProps> = ({
       pnlState,
       computed,
       computedYears,
-      entityName,
-      entityEin,
+      entityName: displayEntityName,
+      entityEin: displayEntityEin,
       primaryName,
       spouseName,
       generatedOn,
       meta,
+      identityOverlay,
       horizonSummary,
       pnlRecon,
       acknowledgedGuardrails,
@@ -1855,6 +1881,14 @@ export const CpaPrintPackageModal: React.FC<CpaPrintPackageModalProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200 text-[11px] text-slate-600">
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="font-semibold text-slate-900">{meta.preparedBy}</span>
+                {overlayCpaFirmName && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-semibold text-teal-900">
+                      Prepared for {overlayCpaFirmName}
+                    </span>
+                  </>
+                )}
                 {meta.website && (
                   <>
                     <span aria-hidden="true">·</span>
@@ -1871,12 +1905,12 @@ export const CpaPrintPackageModal: React.FC<CpaPrintPackageModalProps> = ({
                   {labels.packageEyebrow}
                 </p>
                 <h1 className="text-xl font-bold tracking-tight text-slate-900 mt-0.5">
-                  {entityName}
+                  {displayEntityName}
                 </h1>
                 <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600 mt-1">
-                  {entityEin.trim() && (
+                  {displayEntityEin.trim() && (
                     <>
-                      <span className="font-mono">EIN {entityEin.trim()}</span>
+                      <span className="font-mono">EIN {displayEntityEin.trim()}</span>
                       <span aria-hidden="true">·</span>
                     </>
                   )}
@@ -1889,6 +1923,9 @@ export const CpaPrintPackageModal: React.FC<CpaPrintPackageModalProps> = ({
                   <span aria-hidden="true">·</span>
                   <span>Ownership: {labels.ownershipLabel}</span>
                 </div>
+                {overlayAddressLine && (
+                  <div className="text-[11px] text-slate-500 mt-1">{overlayAddressLine}</div>
+                )}
               </div>
               <div className="text-right text-xs text-slate-600 space-y-0.5">
                 <div>

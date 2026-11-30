@@ -463,6 +463,7 @@ export function buildDeterministicAuditFixtureProfile(): TaxProfileRecord {
 export function buildDeterministicAuditFixtureJson(): string {
   return serializeSingleProfileBackup(
     buildDeterministicAuditFixtureProfile(),
-    '2026-01-15T12:00:00.000Z'
+    '2026-01-15T12:00:00.000Z',
+    { preserveProfileLabel: true }
   );
 }

@@ -23,6 +23,8 @@ export interface ScreenPdfExportMetadata {
   profileName: string;
   ein?: string;
   website?: string;
+  addressLine?: string;
+  cpaFirmName?: string;
   screenTitle: string;
   activeTabId: string;
   selectedYear: number;
@@ -46,6 +48,8 @@ export interface MultiScreenPdfMetadata {
   profileName: string;
   ein?: string;
   website?: string;
+  addressLine?: string;
+  cpaFirmName?: string;
   selectedYear: number;
   windowLabel: string;
   sandboxLabel?: string | null;
@@ -854,6 +858,22 @@ export function exportActiveScreenToVectorPdf(
     doc.text(sanitizePdfText(meta.website), pageWidth - marginX, cursorY, { align: 'right' });
   }
 
+  if (meta.addressLine || meta.cpaFirmName) {
+    cursorY += 11;
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+    doc.setTextColor(71, 85, 105);
+    const overlayHeaderLine = sanitizePdfText(
+      [
+        meta.addressLine ? meta.addressLine : null,
+        meta.cpaFirmName ? `CPA Firm: ${meta.cpaFirmName}` : null,
+      ]
+        .filter(Boolean)
+        .join(' | ')
+    );
+    doc.text(overlayHeaderLine, marginX, cursorY);
+  }
+
   cursorY += 7;
   doc.setDrawColor(15, 23, 42);
   doc.setLineWidth(1.1);
@@ -962,6 +982,22 @@ export function exportAllScreensToVectorPdf(
     doc.setFontSize(8);
     doc.setTextColor(100, 116, 139);
     doc.text(sanitizePdfText(meta.website), pageWidth - marginX, coverY, { align: 'right' });
+  }
+
+  if (meta.addressLine || meta.cpaFirmName) {
+    coverY += 12;
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.5);
+    doc.setTextColor(71, 85, 105);
+    const coverOverlayLine = sanitizePdfText(
+      [
+        meta.addressLine ? meta.addressLine : null,
+        meta.cpaFirmName ? `Prepared for CPA Firm: ${meta.cpaFirmName}` : null,
+      ]
+        .filter(Boolean)
+        .join(' | ')
+    );
+    doc.text(coverOverlayLine, marginX, coverY);
   }
 
   coverY += 9;
