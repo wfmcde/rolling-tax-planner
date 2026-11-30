@@ -105,6 +105,14 @@ export interface DeidentifyExportOptions {
    * personal names inside setup/years/transactions, and entity identifiers are still scrubbed.
    */
   preserveProfileLabel?: boolean;
+  /**
+   * V5-05: When false or omitted (default), raw `cadence_forecaster.transactions` are stripped
+   * (`transactions: []`, `transactions_stripped: true`) while preserving `pnl_balance_sheet`
+   * rollups, 7-year horizon figures, state apportionment, and CPA lever disposition notes.
+   * When true ("Include raw ledger transactions (local backup only)"), scrubbed transactions
+   * are retained (`transactions_stripped: false`).
+   */
+  includeRawLedgerTransactions?: boolean;
 }
 
 function escapeRegExp(raw: string): string {
@@ -282,7 +290,8 @@ function scrubTaxYearForExport(
 function scrubCadenceForExport(
   cadence: CadenceForecasterState | undefined,
   hasEntity: boolean,
-  known: KnownProfileIdentifiers
+  known: KnownProfileIdentifiers,
+  includeRawLedgerTransactions = false
 ): CadenceForecasterState | undefined {
   if (!cadence) return undefined;
   return {
@@ -299,16 +308,18 @@ function scrubCadenceForExport(
           canonical_name: scrubPiiFromFreeText(a.canonical_name, known),
         }))
       : [],
-    transactions: Array.isArray(cadence.transactions)
-      ? cadence.transactions.map((tx) => ({
-          ...tx,
-          vendor: scrubPiiFromFreeText(tx.vendor, known),
-          memo: scrubPiiFromFreeText(tx.memo, known),
-          account: scrubPiiFromFreeText(tx.account, known),
-          split_account: scrubPiiFromFreeText(tx.split_account, known),
-          num: scrubPiiFromFreeText(tx.num, known),
-        }))
-      : [],
+    transactions:
+      includeRawLedgerTransactions && Array.isArray(cadence.transactions)
+        ? cadence.transactions.map((tx) => ({
+            ...tx,
+            vendor: scrubPiiFromFreeText(tx.vendor, known),
+            memo: scrubPiiFromFreeText(tx.memo, known),
+            account: scrubPiiFromFreeText(tx.account, known),
+            split_account: scrubPiiFromFreeText(tx.split_account, known),
+            num: scrubPiiFromFreeText(tx.num, known),
+          }))
+        : [],
+    transactions_stripped: !includeRawLedgerTransactions,
   };
 }
 
@@ -413,7 +424,14 @@ export function deidentifyProfileForExport(
     ...(scrubbedGuardrailAcks ? { guardrail_acknowledgments: scrubbedGuardrailAcks } : {}),
     ...(scrubbedFormsAcks ? { forms_checklist_acknowledgments: scrubbedFormsAcks } : {}),
     ...(cloned.state.cadence_forecaster
-      ? { cadence_forecaster: scrubCadenceForExport(cloned.state.cadence_forecaster, hasEntity, known) }
+      ? {
+          cadence_forecaster: scrubCadenceForExport(
+            cloned.state.cadence_forecaster,
+            hasEntity,
+            known,
+            options?.includeRawLedgerTransactions === true
+          ),
+        }
       : {}),
   };
 

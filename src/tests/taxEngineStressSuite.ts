@@ -4410,8 +4410,8 @@ function runPhase1BoundaryMatrix(failures: StressTestFailure[]): number {
       res2026.primaryResidentState !== 'WA' ||
       res2027.primaryResidentState !== 'WA' ||
       !defaultTimeline.summaryText.includes('WA (0% tax)') ||
-      sampleTimeline.hasResidencyTransition ||
-      sampleTimeline.latestResidentState !== 'TX' ||
+      !sampleTimeline.hasResidencyTransition ||
+      sampleTimeline.latestResidentState !== 'AZ' ||
       blankTimeline.hasResidencyTransition
     ) {
       push(
@@ -4584,7 +4584,7 @@ function runPhase1BoundaryMatrix(failures: StressTestFailure[]): number {
       );
     }
 
-    // Profile isolation: Website Sample shows positive headroom in forecast years; Blank User shows none
+    // Profile isolation: Website Sample showcases low-comp warning in 2026 and positive headroom in 2028; Blank User shows none
     const sampleCompV5 = calculateSixYearPlan(
       sampleProfileRec.state.setup,
       sampleProfileRec.state.years
@@ -4592,6 +4592,12 @@ function runPhase1BoundaryMatrix(failures: StressTestFailure[]): number {
     const sampleW2Cell26 = w2Row.computeCell(
       sampleCompV5[1],
       1,
+      sampleCompV5,
+      sampleProfileRec.state.setup
+    );
+    const sampleW2Cell28 = w2Row.computeCell(
+      sampleCompV5[3],
+      3,
       sampleCompV5,
       sampleProfileRec.state.setup
     );
@@ -4606,14 +4612,16 @@ function runPhase1BoundaryMatrix(failures: StressTestFailure[]): number {
       blankProfileRec.state.setup
     );
     if (
-      sampleW2Cell26.subTone !== 'positive' ||
-      !sampleW2Cell26.subLabel?.includes('+$') ||
+      sampleW2Cell26.subTone !== 'warning' ||
+      !sampleW2Cell26.subLabel?.includes('-$') ||
+      sampleW2Cell28.subTone !== 'positive' ||
+      !sampleW2Cell28.subLabel?.includes('+$') ||
       blankW2Cell26.subLabel !== undefined
     ) {
       push(
         'Boundary B20',
         2026,
-        `V5-01 profile isolation failed: sample="${sampleW2Cell26.subLabel}" (${sampleW2Cell26.subTone}), blank="${String(blankW2Cell26.subLabel)}"`
+        `V5-01 profile isolation failed: sample26="${sampleW2Cell26.subLabel}" (${sampleW2Cell26.subTone}), sample28="${sampleW2Cell28.subLabel}" (${sampleW2Cell28.subTone}), blank="${String(blankW2Cell26.subLabel)}"`
       );
     }
   });

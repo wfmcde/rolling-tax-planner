@@ -531,6 +531,7 @@ export interface ValidationIssue {
     | 'scorp_comp'
     | 'dbp_retirement'
     | 'multi_state'
+    | 'personal_thresholds'
     | 'reconciliation';
   severity: ValidationSeverity;
   title: string;
@@ -724,6 +725,8 @@ export interface CadenceForecasterState {
   /** User-defined payee/description alias rules applied before stream grouping & forecasting */
   payee_aliases?: PayeeAliasRule[];
   transactions: CadenceTransactionRow[];
+  /** V5-05: True when raw ledger transactions were stripped on de-identified JSON export */
+  transactions_stripped?: boolean;
   stream_overrides: Record<string, CadenceStreamOverride>;
   /** Direct two-way inline overrides on aggregated P&L table lines */
   pnl_line_overrides: Partial<Record<PnlLineId, Partial<PnlLineAmounts>>>;

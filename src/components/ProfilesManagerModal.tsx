@@ -43,9 +43,12 @@ interface ProfilesManagerModalProps {
   onDeleteProfile: (profileId: string) => void;
   onExportSingleProfile: (profile: TaxProfileRecord) => void;
   onExportAllProfiles: () => void;
+  includeRawLedgerTransactions?: boolean;
+  onIncludeRawLedgerTransactionsChange?: (checked: boolean) => void;
   onImportProfilesJson: (rawText: string, filename?: string) => { ok: boolean; message: string; staged?: boolean };
   onLoadAuditFixture?: () => void;
   onDownloadAuditFixture?: () => void;
+  onRestoreWebsiteSample?: () => void;
   preImportBackupLabel?: string | null;
   onRestorePreImportBackup?: () => void;
 }
@@ -72,9 +75,12 @@ export const ProfilesManagerModal: React.FC<ProfilesManagerModalProps> = ({
   onDeleteProfile,
   onExportSingleProfile,
   onExportAllProfiles,
+  includeRawLedgerTransactions = false,
+  onIncludeRawLedgerTransactionsChange,
   onImportProfilesJson,
   onLoadAuditFixture,
   onDownloadAuditFixture,
+  onRestoreWebsiteSample,
   preImportBackupLabel,
   onRestorePreImportBackup,
 }) => {
@@ -281,7 +287,7 @@ export const ProfilesManagerModal: React.FC<ProfilesManagerModalProps> = ({
                 : 'Each profile maintains completely isolated tax schedules, ledger imports, payee aliases, assumptions, and CPA exports.'}
             </p>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             {mode === 'list' ? (
               <>
                 <button
@@ -315,6 +321,20 @@ export const ProfilesManagerModal: React.FC<ProfilesManagerModalProps> = ({
                   >
                     <Download className="w-3.5 h-3.5 text-slate-500" />
                     Fixture
+                  </button>
+                )}
+                {onRestoreWebsiteSample && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onRestoreWebsiteSample();
+                      onClose();
+                    }}
+                    title="Restore or replace the built-in synthetic Website Sample profile in the workspace list and switch to it immediately without modifying any other saved profile"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-indigo-900 bg-indigo-50 border border-indigo-200 rounded-md hover:bg-indigo-100/80 transition-colors whitespace-nowrap"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5 text-indigo-700" />
+                    Restore Website Sample
                   </button>
                 )}
                 <button
@@ -395,6 +415,28 @@ export const ProfilesManagerModal: React.FC<ProfilesManagerModalProps> = ({
               <RotateCcw className="w-3 h-3 text-amber-700" />
               Restore Pre-Import Backup
             </button>
+          </div>
+        )}
+
+        {/* V5-05: De-Identified Export Raw Ledger Opt-In Strip */}
+        {mode === 'list' && onIncludeRawLedgerTransactionsChange && (
+          <div className="px-5 py-2 text-xs border-b border-slate-200 bg-slate-50/70 text-slate-600 flex flex-wrap items-center justify-between gap-2 shrink-0">
+            <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={includeRawLedgerTransactions}
+                onChange={(e) => onIncludeRawLedgerTransactionsChange(e.target.checked)}
+                className="h-3.5 w-3.5 rounded border-slate-300 text-teal-700 focus:ring-teal-700"
+              />
+              <span className="font-medium text-slate-700">
+                Include raw ledger transactions (local backup only)
+              </span>
+            </label>
+            <span className="text-[11px] text-slate-500">
+              {includeRawLedgerTransactions
+                ? 'Raw ledger rows included in local backup JSON (still de-identified).'
+                : 'Default: raw ledger rows stripped; P&L rollups, 7-year horizon & CPA notes preserved.'}
+            </span>
           </div>
         )}
 

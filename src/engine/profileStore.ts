@@ -123,6 +123,7 @@ export interface ProfileSnapshotEnvelope {
   exportedAt: string;
   app: typeof PROFILE_SNAPSHOT_APP_ID;
   deidentified?: boolean;
+  transactions_stripped?: boolean;
   profile: TaxProfileRecord;
 }
 
@@ -1134,6 +1135,34 @@ export function switchActiveProfileInStore(
   };
 }
 
+/**
+ * Re-inserts (or replaces in place) the built-in synthetic Website Sample profile
+ * from `src/data/profiles.ts` into the workspace profile list and switches to it
+ * immediately without modifying Operating Support Services LLC or any other saved profile.
+ */
+export function upsertWebsiteSampleInStore(store: MultiProfileStore): {
+  nextStore: MultiProfileStore;
+  sampleProfile: TaxProfileRecord;
+  replaced: boolean;
+} {
+  const sampleProfile = buildFreshTestPersonaRecord();
+  const existingIdx = store.profiles.findIndex((p) => p.id === sampleProfile.id);
+  const nextProfiles =
+    existingIdx >= 0
+      ? store.profiles.map((p, idx) => (idx === existingIdx ? sampleProfile : p))
+      : [...store.profiles, sampleProfile];
+
+  return {
+    nextStore: {
+      version: 1,
+      active_profile_id: sampleProfile.id,
+      profiles: nextProfiles,
+    },
+    sampleProfile,
+    replaced: existingIdx >= 0,
+  };
+}
+
 export function updateActiveProfileStateInStore(
   store: MultiProfileStore,
   updater: (prev: PlannerState) => PlannerState
@@ -1298,12 +1327,14 @@ export function serializeSingleProfileBackup(
     ...cloned,
     state: reconcileDerivedPlannerState(cloned.state),
   };
+  const includeRawTransactions = options?.includeRawLedgerTransactions === true;
   const deidentifiedProfile = deidentifyProfileForExport(reconciledProfile, options);
   const envelope: ProfileSnapshotEnvelope = {
     schemaVersion: PROFILE_SNAPSHOT_SCHEMA_VERSION,
     exportedAt,
     app: PROFILE_SNAPSHOT_APP_ID,
     deidentified: true,
+    transactions_stripped: !includeRawTransactions,
     profile: deidentifiedProfile,
   };
   return JSON.stringify(envelope, null, 2);
@@ -1311,14 +1342,18 @@ export function serializeSingleProfileBackup(
 
 export const serializeProfileSnapshot = serializeSingleProfileBackup;
 
-export function serializeAllProfilesBackup(store: MultiProfileStore): string {
+export function serializeAllProfilesBackup(
+  store: MultiProfileStore,
+  options?: DeidentifyExportOptions
+): string {
+  const includeRawTransactions = options?.includeRawLedgerTransactions === true;
   const reconciledProfiles = store.profiles.map((p) => {
     const cloned = deepClone(p);
     const reconciled: TaxProfileRecord = {
       ...cloned,
       state: reconcileDerivedPlannerState(cloned.state),
     };
-    return deidentifyProfileForExport(reconciled);
+    return deidentifyProfileForExport(reconciled, options);
   });
   const nowIso = new Date().toISOString();
   return JSON.stringify(
@@ -1327,6 +1362,7 @@ export function serializeAllProfilesBackup(store: MultiProfileStore): string {
       app: PROFILE_SNAPSHOT_APP_ID,
       format: 'rolling-tax-planner-backup-v1',
       deidentified: true,
+      transactions_stripped: !includeRawTransactions,
       exportedAt: nowIso,
       exported_at: nowIso,
       active_profile_id: store.active_profile_id,

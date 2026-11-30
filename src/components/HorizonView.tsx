@@ -1146,7 +1146,7 @@ export const HorizonView: React.FC<HorizonViewProps> = ({
                               }
                               className="text-xs font-medium text-teal-800 hover:text-teal-950 whitespace-nowrap"
                             >
-                              Review in {issue.target_tab} →
+                              Review in {issue.target_tab === 'form1040' ? '1040' : issue.target_tab} →
                             </button>
                           </div>
                         </div>

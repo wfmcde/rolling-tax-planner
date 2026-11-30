@@ -592,6 +592,49 @@ export function runGuardrailValidation(
         }
       }
     }
+
+    // Personal Income Threshold Guardrails (Forecast Years — V5-05):
+    // Surface Medicare IRMAA Tier 1 Cliff Breaches & Roth IRA Contribution Phaseout ("Roth $0 (Out)")
+    if (!yr.is_locked_actuals) {
+      const currentMagi = Math.round(
+        comp.form_1040_out.adjusted_gross_income +
+          Math.max(0, comp.form_1040_in.tax_exempt_interest || 0)
+      );
+      const isMfj = setup.filing_status === 'married_filing_jointly';
+      const magiLabel = isMfj ? 'Joint MAGI' : 'MAGI';
+
+      if (
+        setup.has_ss_medicare !== false &&
+        comp.form_1040_out.irmaa_current_magi_exceeds_cliff &&
+        comp.form_1040_out.irmaa_future_tier1_threshold > 0
+      ) {
+        const futureCovYear = comp.form_1040_out.irmaa_future_coverage_year;
+        const futureThreshold = Math.round(comp.form_1040_out.irmaa_future_tier1_threshold);
+        const excessOverCliff = Math.max(0, currentMagi - futureThreshold);
+        pushIssue('irmaa_cliff_breach', yr.tax_year, {
+          category: 'personal_thresholds',
+          severity: 'warning',
+          title: `Medicare IRMAA Tier 1 cliff exceeded (${yr.tax_year} MAGI → ${futureCovYear} Coverage)`,
+          message: `${yr.tax_year} ${magiLabel} ($${currentMagi.toLocaleString()}) exceeds the ${futureCovYear} Medicare IRMAA Tier 1 cliff ($${futureThreshold.toLocaleString()}) by $${excessOverCliff.toLocaleString()}, triggering Medicare Part B/D surcharges in ${futureCovYear}.`,
+          field_reference: 'form_1040.adjusted_gross_income',
+          target_tab: 'form1040',
+        });
+      }
+
+      if (setup.has_401k_or_ira && comp.form_1040_out.roth_ira_status === 'phased_out') {
+        const phaseoutStart = Math.round(comp.form_1040_out.roth_ira_phaseout_start);
+        const phaseoutEnd = Math.round(comp.form_1040_out.roth_ira_phaseout_end);
+        const excessOverCeiling = Math.max(0, currentMagi - phaseoutEnd);
+        pushIssue('roth_ira_phaseout', yr.tax_year, {
+          category: 'personal_thresholds',
+          severity: 'warning',
+          title: `Roth IRA contribution phased out — Roth $0 (Out) (${yr.tax_year})`,
+          message: `${yr.tax_year} ${magiLabel} ($${currentMagi.toLocaleString()}) exceeds the full Roth IRA phaseout ceiling ($${phaseoutEnd.toLocaleString()}; band $${phaseoutStart.toLocaleString()}–$${phaseoutEnd.toLocaleString()}) by $${excessOverCeiling.toLocaleString()}. Direct Roth IRA contributions are disallowed ($0).`,
+          field_reference: 'form_1040.roth_ira_status',
+          target_tab: 'form1040',
+        });
+      }
+    }
   }
 
   return issues;

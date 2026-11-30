@@ -553,11 +553,12 @@ export const DEFAULT_PROFILE_META = {
 
 export const TEST_PERSONA_META = {
   id: 'workspace-test-persona',
-  name: 'Sample Advisory Entity (Taxpayer A & Spouse B)',
-  entity_name: 'Sample Advisory Entity',
+  name: 'Operating Entity (Taxpayer A & Spouse B)',
+  entity_name: 'Operating Entity',
   entity_ein: '',
   website: '',
-  notes: 'De-identified website sample profile (TX · Single-State · 401(k) · Born Mar 1965 & Nov 1968)',
+  notes:
+    'De-identified synthetic showcase profile (CA/AZ Multi-State · S-Corp · DBP Termination · IRMAA, Basis & Comp Guardrails)',
 };
 
 export const BLANK_USER_META = {
@@ -582,28 +583,29 @@ Form 1120-S Shareholder Distributions: $60,000 | Ending Stock Basis: $140,000
 Defined Benefit Plan Deductible Contribution: $45,000
 Standard Deduction Method Elected | Form 1040 Line 15 Taxable Income: $225,000`;
 
-export const SAMPLE_TEST_PERSONA_QBO_PNL = `Advisory Retainers (TX)\t328,400.00
-Project Consulting (TX)\t116,800.00
-Officer Compensation - Taxpayer A\t92,000.00
-Salaries & Wages - Spouse B\t71,000.00
-Employer 401(k) Match\t19,800.00
-Office Rent & Coworking\t24,600.00
-Payroll Taxes\t12,480.00
-Professional & Legal Fees\t9,450.00
-Software & Cloud Subscriptions\t7,820.00
-Business Travel\t6,340.00
-Client Meals\t4,200.00
-Insurance\t5,100.00
-Bank & Merchant Fees\t1,450.00
-Interest Income\t2,180.00`;
+export const SAMPLE_TEST_PERSONA_QBO_PNL = `Advisory Retainers (CA)\t160,400.00
+Project Consulting (AZ)\t160,400.00
+Officer Compensation - Taxpayer A\t21,667.00
+Salaries & Wages - Spouse B\t21,667.00
+Defined Benefit Plan Contribution\t40,000.00
+Employer 401(k) Match\t3,120.00
+Office Rent & Coworking\t15,000.00
+Payroll Taxes\t4,015.00
+Professional & Legal Fees\t7,500.00
+Software & Cloud Subscriptions\t5,000.00
+Telephone & Internet\t2,000.00
+Business Travel\t3,000.00
+Office Expense\t1,500.00
+Insurance\t2,000.00
+Bank & Merchant Fees\t667.00`;
 
 export const SAMPLE_TEST_PERSONA_QBO_BS = `Business Operating Checking\t118,450.00
-Retirement Contribution Payable\t19,800.00
+Retirement Contribution Payable\t43,120.00
 Corporate Credit Card\t3,420.00
-Member Draws\t(95,000.00)`;
+Member Draws\t(90,000.00)`;
 
 // ============================================================================
-// 3. De-Identified Website Sample Builder ("Taxpayer A & Spouse B" — TX)
+// 3. De-Identified Website Sample Builder ("Taxpayer A & Spouse B" — CA / AZ Showcase)
 // ============================================================================
 
 const ALL_PNL_LINE_IDS: PnlLineId[] = [
@@ -638,32 +640,353 @@ function buildEmptyPnlMap(): Record<PnlLineId, { ytd: number; remaining: number 
   return map;
 }
 
-function buildTestPersonaYear(taxYear: number, yearIndex: number): TaxYearRecord {
-  const revGrowth = Math.pow(1.045, yearIndex);
-  const wageGrowth = Math.pow(1.03, yearIndex);
-  const infGrowth = Math.pow(1.025, yearIndex);
+interface WebsiteSampleYearSeed {
+  caRevenue: number;
+  azRevenue: number;
+  caPct: number;
+  azPct: number;
+  primaryW2: number;
+  spouseW2: number;
+  opEx: number;
+  dbpStatus: 'active' | 'terminating' | 'terminated';
+  dbpContrib: number;
+  dbpMax: number;
+  rolloverAmount: number;
+  rolloverSource: string;
+  draws: number;
+  begBasis: number;
+  ssPrimaryMode: 'on' | 'suspended' | 'off';
+  ssSpouseMode: 'on' | 'suspended' | 'off';
+  taxableInterest: number;
+  ordinaryDividends: number;
+  qualifiedDividends: number;
+  ltcg: number;
+  leverDispositions?: Record<string, LeverDisposition>;
+}
 
-  const txRevenue = Math.round(465000 * revGrowth);
-  const jordanW2 = Math.round(110000 * wageGrowth);
-  const taylorW2 = Math.round(85000 * wageGrowth);
-  const totalW2 = jordanW2 + taylorW2;
-  const opEx = Math.round(96500 * infGrowth);
-  const draws = Math.round(115000 * revGrowth);
+const WEBSITE_SAMPLE_YEAR_SEEDS: Record<number, WebsiteSampleYearSeed> = {
+  // 2025: Clean Filed Anchor (50% CA / 50% AZ, $130k K-1 OBI, $25k -> $60k Stock Basis, $0 SS)
+  2025: {
+    caRevenue: 155000,
+    azRevenue: 155000,
+    caPct: 50,
+    azPct: 50,
+    primaryW2: 41000,
+    spouseW2: 41000,
+    opEx: 42000,
+    dbpStatus: 'active',
+    dbpContrib: 50000,
+    dbpMax: 85000,
+    rolloverAmount: 0,
+    rolloverSource: 'None',
+    draws: 95000,
+    begBasis: 25000,
+    ssPrimaryMode: 'off',
+    ssSpouseMode: 'off',
+    taxableInterest: 2400,
+    ordinaryDividends: 3600,
+    qualifiedDividends: 2900,
+    ltcg: 0,
+  },
+  // 2026: Low Reasonable Comp (~18-21%), Joint AGI > $231k (2028 IRMAA Cliff + Senior Phaseout + Bracket Step-Up)
+  2026: {
+    caRevenue: 192500,
+    azRevenue: 192500,
+    caPct: 50,
+    azPct: 50,
+    primaryW2: 26000,
+    spouseW2: 26000,
+    opEx: 44000,
+    dbpStatus: 'active',
+    dbpContrib: 40000,
+    dbpMax: 70000,
+    rolloverAmount: 0,
+    rolloverSource: 'None',
+    draws: 110000,
+    begBasis: 0,
+    ssPrimaryMode: 'on',
+    ssSpouseMode: 'on',
+    taxableInterest: 3500,
+    ordinaryDividends: 4500,
+    qualifiedDividends: 3600,
+    ltcg: 0,
+    leverDispositions: {
+      employee_401k_room: {
+        status: 'closed',
+        note: 'Employee 401(k) deferrals are already maximized against planned officer W-2 compensation; additional W-2 salary is not pursued to control FICA cost.',
+      },
+      prepaid_opex: {
+        status: 'open',
+        note: 'Evaluating year-end prepayment timing prior to Dec 31',
+      },
+    },
+  },
+  // 2027: Stock Basis Exceeded ($310k draws -> Form 7203 / Form 8949 gain) + DBP Final / Termination & Rollover
+  2027: {
+    caRevenue: 130000,
+    azRevenue: 130000,
+    caPct: 50,
+    azPct: 50,
+    primaryW2: 48000,
+    spouseW2: 48000,
+    opEx: 35000,
+    dbpStatus: 'terminating',
+    dbpContrib: 30000,
+    dbpMax: 60000,
+    rolloverAmount: 585000,
+    rolloverSource: 'DBP Termination Direct Rollover (Code G)',
+    draws: 310000,
+    begBasis: 0,
+    ssPrimaryMode: 'suspended',
+    ssSpouseMode: 'on',
+    taxableInterest: 3800,
+    ordinaryDividends: 4800,
+    qualifiedDividends: 3900,
+    ltcg: 0,
+    leverDispositions: {
+      employee_401k_room: {
+        status: 'closed',
+        note: 'Employee 401(k) deferrals are maximized for planned W-2 wages during final DBP termination year.',
+      },
+    },
+  },
+  // 2028: Clean Post-Transition Target Year (W-2 >= 30%, DBP $0, Joint AGI ~$178k < $231k IRMAA, Roth headroom)
+  2028: {
+    caRevenue: 110000,
+    azRevenue: 110000,
+    caPct: 50,
+    azPct: 50,
+    primaryW2: 34000,
+    spouseW2: 34000,
+    opEx: 28000,
+    dbpStatus: 'terminated',
+    dbpContrib: 0,
+    dbpMax: 0,
+    rolloverAmount: 0,
+    rolloverSource: 'None',
+    draws: 75000,
+    begBasis: 0,
+    ssPrimaryMode: 'suspended',
+    ssSpouseMode: 'on',
+    taxableInterest: 6000,
+    ordinaryDividends: 10000,
+    qualifiedDividends: 8000,
+    ltcg: 8000,
+    leverDispositions: {
+      employee_401k_room: {
+        status: 'closed',
+        note: 'Employee 401(k) deferrals are already maximized against planned officer W-2 compensation; W-2 cap preserves clean target AGI below the IRMAA Tier 1 threshold.',
+      },
+    },
+  },
+  // 2029: Multi-State Sourcing (65% CA / 35% AZ) + Part-Year Residency Transition + Senior Deduction Sunset (>2028)
+  2029: {
+    caRevenue: 156000,
+    azRevenue: 84000,
+    caPct: 65,
+    azPct: 35,
+    primaryW2: 36000,
+    spouseW2: 36000,
+    opEx: 31000,
+    dbpStatus: 'terminated',
+    dbpContrib: 0,
+    dbpMax: 0,
+    rolloverAmount: 0,
+    rolloverSource: 'None',
+    draws: 80000,
+    begBasis: 0,
+    ssPrimaryMode: 'suspended',
+    ssSpouseMode: 'on',
+    taxableInterest: 5000,
+    ordinaryDividends: 8500,
+    qualifiedDividends: 6800,
+    ltcg: 0,
+    leverDispositions: {
+      employee_401k_room: {
+        status: 'closed',
+        note: 'Employee 401(k) deferrals are already maximized against planned officer W-2 compensation.',
+      },
+    },
+  },
+  // 2030: Steady-State Tail Year — Taxpayer A Age-70 SS Resume (+24% DRC), Modest Consulting ($130k), Healthy Basis
+  2030: {
+    caRevenue: 65000,
+    azRevenue: 65000,
+    caPct: 50,
+    azPct: 50,
+    primaryW2: 22000,
+    spouseW2: 22000,
+    opEx: 20000,
+    dbpStatus: 'terminated',
+    dbpContrib: 0,
+    dbpMax: 0,
+    rolloverAmount: 0,
+    rolloverSource: 'None',
+    draws: 45000,
+    begBasis: 0,
+    ssPrimaryMode: 'suspended', // Age 70 birth-month resume with full +24% DRC (36 suspended months)
+    ssSpouseMode: 'on',
+    taxableInterest: 5500,
+    ordinaryDividends: 9000,
+    qualifiedDividends: 7200,
+    ltcg: 0,
+    leverDispositions: {
+      employee_401k_room: {
+        status: 'closed',
+        note: 'Employee 401(k) deferrals are maximized against reduced consulting-phase W-2 compensation.',
+      },
+    },
+  },
+  // 2031: Steady-State Tail Year — Full-Year Age-71 SS (+24% DRC + COLA), Modest Consulting ($135k), Healthy Basis
+  2031: {
+    caRevenue: 67500,
+    azRevenue: 67500,
+    caPct: 50,
+    azPct: 50,
+    primaryW2: 23000,
+    spouseW2: 23000,
+    opEx: 21000,
+    dbpStatus: 'terminated',
+    dbpContrib: 0,
+    dbpMax: 0,
+    rolloverAmount: 0,
+    rolloverSource: 'None',
+    draws: 45000,
+    begBasis: 0,
+    ssPrimaryMode: 'on',
+    ssSpouseMode: 'on',
+    taxableInterest: 5800,
+    ordinaryDividends: 9400,
+    qualifiedDividends: 7500,
+    ltcg: 0,
+    leverDispositions: {
+      employee_401k_room: {
+        status: 'closed',
+        note: 'Employee 401(k) deferrals are maximized against reduced consulting-phase W-2 compensation.',
+      },
+    },
+  },
+};
+
+function buildWebsiteSampleStateFilings(taxYear: number, caPct: number, azPct: number): TaxYearRecord['state_filings'] {
+  const caFactor = Math.round(caPct * 100) / 10000;
+  const azFactor = Math.round(azPct * 100) / 10000;
+
+  if (taxYear === 2029) {
+    // 2029 part-year residency transition (CA thru Jun 30 -> AZ from Jul 1) with income-weighted ratio vs. dates
+    return [
+      {
+        state_code: 'CA',
+        residency_status: 'part_year_resident',
+        residency_start_date: '2029-01-01',
+        residency_end_date: '2029-06-30',
+        residency_day_or_income_ratio: 0.65,
+        state_return_type: 'CA Form 540NR (Part-Year thru Jun 30) + CA 100S',
+        state_apportionment_factor: caFactor,
+        state_pte_elected: false,
+        other_state_credits_claimed: 0,
+        state_tax_withholding_and_estimates: 0,
+      },
+      {
+        state_code: 'AZ',
+        residency_status: 'part_year_resident',
+        residency_start_date: '2029-07-01',
+        residency_end_date: '2029-12-31',
+        residency_day_or_income_ratio: 0.35,
+        state_return_type: 'AZ Form 140PY (Part-Year from Jul 1) + AZ 120S',
+        state_apportionment_factor: azFactor,
+        state_pte_elected: false,
+        other_state_credits_claimed: 0,
+        state_tax_withholding_and_estimates: 0,
+      },
+    ];
+  }
+
+  if (taxYear >= 2030) {
+    // Post-transition steady-state: Full-year AZ resident, CA non-resident
+    return [
+      {
+        state_code: 'CA',
+        residency_status: 'non_resident',
+        residency_start_date: `${taxYear}-01-01`,
+        residency_end_date: `${taxYear}-12-31`,
+        residency_day_or_income_ratio: 0,
+        state_return_type: 'CA Form 540NR (Non-Resident) + CA 100S',
+        state_apportionment_factor: caFactor,
+        state_pte_elected: false,
+        other_state_credits_claimed: 0,
+        state_tax_withholding_and_estimates: 0,
+      },
+      {
+        state_code: 'AZ',
+        residency_status: 'resident',
+        residency_start_date: `${taxYear}-01-01`,
+        residency_end_date: `${taxYear}-12-31`,
+        residency_day_or_income_ratio: 1,
+        state_return_type: 'AZ Form 140 (Full-Year Resident) + AZ 120S',
+        state_apportionment_factor: azFactor,
+        state_pte_elected: false,
+        other_state_credits_claimed: 0,
+        state_tax_withholding_and_estimates: 0,
+      },
+    ];
+  }
+
+  // 2025–2028: Full-year CA resident, AZ non-resident
+  return [
+    {
+      state_code: 'CA',
+      residency_status: 'resident',
+      residency_start_date: `${taxYear}-01-01`,
+      residency_end_date: `${taxYear}-12-31`,
+      residency_day_or_income_ratio: 1,
+      state_return_type: 'CA Form 540 (Full-Year Resident) + CA 100S (Sch R)',
+      state_apportionment_factor: caFactor,
+      state_pte_elected: false,
+      other_state_credits_claimed: 0,
+      state_tax_withholding_and_estimates: 0,
+    },
+    {
+      state_code: 'AZ',
+      residency_status: 'non_resident',
+      residency_start_date: `${taxYear}-01-01`,
+      residency_end_date: `${taxYear}-12-31`,
+      residency_day_or_income_ratio: 0,
+      state_return_type: 'AZ Form 140NR (Non-Resident) + AZ 120S (Sch A)',
+      state_apportionment_factor: azFactor,
+      state_pte_elected: false,
+      other_state_credits_claimed: 0,
+      state_tax_withholding_and_estimates: 0,
+    },
+  ];
+}
+
+function buildTestPersonaYear(taxYear: number, yearIndex: number): TaxYearRecord {
+  const seed = WEBSITE_SAMPLE_YEAR_SEEDS[taxYear] ?? WEBSITE_SAMPLE_YEAR_SEEDS[2031];
   const isFirst = yearIndex === 0;
+  const totalRevenue = seed.caRevenue + seed.azRevenue;
+  const totalW2 = seed.primaryW2 + seed.spouseW2;
 
   return {
     tax_year: taxYear,
     record_mode: isFirst ? 'actuals' : 'forecast',
     is_locked_actuals: isFirst,
+    ...(seed.leverDispositions
+      ? {
+          lever_dispositions: Object.fromEntries(
+            Object.entries(seed.leverDispositions).map(([k, v]) => [k, { ...v }])
+          ),
+        }
+      : {}),
     form_1040: {
       w2_wages_total: totalW2,
       use_explicit_w2_box1: false,
-      taxable_interest: Math.round(6800 * infGrowth),
-      tax_exempt_interest: 1200,
-      ordinary_dividends: Math.round(12400 * Math.pow(1.04, yearIndex)),
-      qualified_dividends: Math.round(10200 * Math.pow(1.04, yearIndex)),
+      taxable_interest: seed.taxableInterest,
+      tax_exempt_interest: 0,
+      ordinary_dividends: seed.ordinaryDividends,
+      qualified_dividends: seed.qualifiedDividends,
       short_term_capital_gain_loss: 0,
-      long_term_capital_gain_loss: Math.round(14000 * Math.pow(1.03, yearIndex)),
+      long_term_capital_gain_loss: seed.ltcg,
       schedule_d_includes_excess_gain: false,
       schedule_1_other_income: 0,
       schedule_1_adjustments_input: 0,
@@ -674,108 +997,116 @@ function buildTestPersonaYear(taxYear: number, yearIndex: number): TaxYearRecord
       pensions_and_annuities_gross: 0,
       pensions_and_annuities_taxable: 0,
       social_security_gross: 0,
-      ss_bill_mode: taxYear >= 2027 ? 'on' : 'off',
-      ss_debra_mode: taxYear >= 2030 ? 'on' : 'off',
-      health_insurance_premiums: Math.round(14400 * Math.pow(1.05, yearIndex)),
+      ss_bill_mode: seed.ssPrimaryMode,
+      ss_debra_mode: seed.ssSpouseMode,
+      health_insurance_premiums: 0,
       itemized_deductions_input: 28000,
       deduction_method: 'standard',
     },
     scorp_1120s: {
-      entity_id: 'entity-summit-ridge-tx',
+      entity_id: 'entity-website-sample',
       entity_name: TEST_PERSONA_META.entity_name,
       entity_ein: TEST_PERSONA_META.entity_ein,
-      bill_ownership_pct: 60,
-      debra_ownership_pct: 40,
-      ca_revenue: txRevenue,
-      az_revenue: 0,
-      gross_receipts_revenue: txRevenue,
-      operating_expenses: opEx,
-      use_detailed_1120s_deductions: false,
-      bill_w2_wages: jordanW2,
-      debra_w2_wages: taylorW2,
+      bill_ownership_pct: 50,
+      debra_ownership_pct: 50,
+      ca_revenue: seed.caRevenue,
+      az_revenue: seed.azRevenue,
+      gross_receipts_revenue: totalRevenue,
+      operating_expenses: seed.opEx,
+      ...(isFirst
+        ? {
+            use_detailed_1120s_deductions: true,
+            compensation_of_officers: seed.primaryW2,
+            salaries_and_wages: seed.spouseW2,
+            rents: 18000,
+            payroll_taxes_input: 6000,
+            ftb_state_taxes_input: 0,
+            advertising: 0,
+            pension_profit_sharing_input: seed.dbpContrib,
+            other_deductions: seed.opEx - 18000,
+          }
+        : {
+            use_detailed_1120s_deductions: false,
+            operating_expenses_override: seed.opEx,
+          }),
+      bill_w2_wages: seed.primaryW2,
+      debra_w2_wages: seed.spouseW2,
       officer_w2_wages: totalW2,
-      scorp_distributions_total: draws,
+      scorp_distributions_total: seed.draws,
       capital_contributions: 0,
-      stock_basis_beginning: isFirst ? 82500 : 0,
-      aaa_balance_beginning: isFirst ? 82500 : 0,
-      schedule_k_interest_income: 2180,
-      schedule_k_nondeductible_expenses: 2100,
-      state_sourcing_breakdown: [{ state_code: 'TX', apportionment_percent: 100 }],
+      stock_basis_beginning: isFirst ? seed.begBasis : 0,
+      aaa_balance_beginning: isFirst ? seed.begBasis : 0,
+      schedule_k_interest_income: 0,
+      schedule_k_nondeductible_expenses: 0,
+      state_sourcing_breakdown: [
+        { state_code: 'CA', apportionment_percent: seed.caPct },
+        { state_code: 'AZ', apportionment_percent: seed.azPct },
+      ],
       pte_election_active: false,
       auto_sync_k1: true,
     },
     dbp_and_retirement: {
-      dbp_plan_id: 'dbp-summit-ridge-tx',
-      dbp_status: 'terminated',
-      dbp_max_deductible_contribution: 0,
-      dbp_actual_contribution: 0,
-      dbp_target_termination_year: 2099,
+      dbp_plan_id: 'dbp-website-sample',
+      dbp_status: seed.dbpStatus,
+      dbp_max_deductible_contribution: seed.dbpMax,
+      dbp_actual_contribution: seed.dbpContrib,
+      dbp_target_termination_year: 2027,
       dbp_rollover_target_account: 'Traditional IRA Rollover',
       dbp_loan_balance: 0,
       dbp_collateral_requirement: 0,
-      qualified_plan_contribution: 24000,
-      rollover_amount: 0,
-      rollover_source_type: 'None',
+      qualified_plan_contribution: 0,
+      rollover_amount: seed.rolloverAmount,
+      rollover_source_type: seed.rolloverSource,
       annuity_contract_value: 0,
       annuity_payout_amount: 0,
     },
-    state_filings: [
-      {
-        state_code: 'TX',
-        residency_status: 'resident',
-        residency_start_date: `${taxYear}-01-01`,
-        residency_end_date: `${taxYear}-12-31`,
-        residency_day_or_income_ratio: 1,
-        state_return_type: 'TX No Personal Income Tax (Franchise Report Only)',
-        state_apportionment_factor: 1,
-        state_pte_elected: false,
-        other_state_credits_claimed: 0,
-        state_tax_withholding_and_estimates: 0,
-      },
-    ],
+    state_filings: buildWebsiteSampleStateFilings(taxYear, seed.caPct, seed.azPct),
   };
 }
 
 export function buildTestPersonaPnl(projectionYear: number): PnlBalanceSheetState {
+  // Reconciles cleanly to Website Sample 2026 forecast:
+  // Revenue $385,000 ($192,500 CA / $192,500 AZ), W-2 $52,000 ($26k / $26k),
+  // OpEx $44,000, ER Payroll Taxes $4,818, DBP $40,000, ER 401(k) $3,120, Draws $110,000.
   const pnl = buildEmptyPnlMap();
-  pnl.ca_revenue = { ytd: 410000, remaining: 75925 };
-  pnl.az_revenue = { ytd: 0, remaining: 0 };
-  pnl.bill_officer_w2 = { ytd: 94400, remaining: 18900 };
-  pnl.debra_salaries_wages = { ytd: 72950, remaining: 14600 };
-  pnl.dbp_contribution = { ytd: 0, remaining: 0 };
-  pnl.employer_401k = { ytd: 18500, remaining: 5602 };
-  pnl.sehi_medicare = { ytd: 12600, remaining: 2520 };
-  pnl.rents = { ytd: 30000, remaining: 6000 };
-  pnl.payroll_taxes = { ytd: 13500, remaining: 2705 };
+  pnl.ca_revenue = { ytd: 160400, remaining: 32100 };
+  pnl.az_revenue = { ytd: 160400, remaining: 32100 };
+  pnl.bill_officer_w2 = { ytd: 21667, remaining: 4333 };
+  pnl.debra_salaries_wages = { ytd: 21667, remaining: 4333 };
+  pnl.dbp_contribution = { ytd: 0, remaining: 40000 };
+  pnl.employer_401k = { ytd: 0, remaining: 3120 };
+  pnl.sehi_medicare = { ytd: 0, remaining: 0 };
+  pnl.rents = { ytd: 15000, remaining: 3000 };
+  pnl.payroll_taxes = { ytd: 4015, remaining: 803 };
   pnl.ca_ftb_tax = { ytd: 0, remaining: 0 };
-  pnl.professional_fees = { ytd: 13500, remaining: 2700 };
-  pnl.subscriptions_software = { ytd: 10500, remaining: 2100 };
-  pnl.telephone_internet = { ytd: 2640, remaining: 528 };
-  pnl.travel = { ytd: 6340, remaining: 1268 };
-  pnl.meals_gross = { ytd: 3600, remaining: 600 };
-  pnl.office_expense = { ytd: 3250, remaining: 650 };
-  pnl.insurance = { ytd: 5100, remaining: 1020 };
-  pnl.utilities = { ytd: 1800, remaining: 360 };
-  pnl.bank_payroll_fees = { ytd: 1450, remaining: 290 };
-  pnl.other_deductions = { ytd: 6100, remaining: 1216 };
-  pnl.schedule_k_interest = { ytd: 1820, remaining: 360 };
+  pnl.professional_fees = { ytd: 7500, remaining: 1500 };
+  pnl.subscriptions_software = { ytd: 5000, remaining: 1000 };
+  pnl.telephone_internet = { ytd: 2000, remaining: 400 };
+  pnl.travel = { ytd: 3000, remaining: 600 };
+  pnl.meals_gross = { ytd: 0, remaining: 0 };
+  pnl.office_expense = { ytd: 1500, remaining: 300 };
+  pnl.insurance = { ytd: 2000, remaining: 400 };
+  pnl.utilities = { ytd: 0, remaining: 0 };
+  pnl.bank_payroll_fees = { ytd: 667, remaining: 133 };
+  pnl.other_deductions = { ytd: 0, remaining: 0 };
+  pnl.schedule_k_interest = { ytd: 0, remaining: 0 };
 
   return {
     projection_year: projectionYear,
     pnl,
     balance_sheet: {
       as_of_date: `${projectionYear}-10-31`,
-      operating_cash_beg: 94200,
+      operating_cash_beg: 85000,
       operating_cash_ytd: 118450,
       operating_cash_ye_override: null,
-      pension_payable_beg: 12000,
-      pension_payable_ytd: 18500,
+      pension_payable_beg: 50000,
+      pension_payable_ytd: 0,
       pension_payable_ye: 0,
       cc_ap_beg: 2800,
       cc_ap_ytd: 3420,
       cc_ap_ye: 3100,
-      member_draws_ytd: 95175,
-      member_draws_remaining: 25000,
+      member_draws_ytd: 90000,
+      member_draws_remaining: 20000,
       capital_contributions_ytd: 0,
       capital_contributions_remaining: 0,
       beginning_stock_basis_override: null,
@@ -799,7 +1130,7 @@ export function buildTestPersonaCadence(projectionYear: number): CadenceForecast
   }
   return {
     projection_year: projectionYear,
-    source_label: 'Sample Advisory Entity — Synthetic Ledger',
+    source_label: 'Operating Entity — Synthetic Ledger',
     ledger_format: 'transaction_list',
     as_of_date: `${projectionYear}-10-31`,
     exp_smooth_alpha: 0.5,
@@ -814,78 +1145,83 @@ export function buildTestPersonaCadence(projectionYear: number): CadenceForecast
 
 export function createTestPersonaPlannerState(allScheduleItemIds: string[]): PlannerState {
   const forecastYears = [2025, 2026, 2027, 2028, 2029, 2030, 2031];
-  const jordanProfile = createDefaultPersonProfile('1965-03-14');
-  jordanProfile.social_security = {
+
+  // Taxpayer A: Born Apr 1960 -> Age 65 in 2025, FRA 67 in 2027 (suspends), Age 70 in 2030 (+24% DRC resume)
+  const primaryProfile = createDefaultPersonProfile('1960-04-15');
+  primaryProfile.social_security = {
     receiving: true,
-    monthly_benefit: 2650,
-    suspend_fra_to_70: false,
-    suspend_start_year: null,
+    monthly_benefit: 3550,
+    suspend_fra_to_70: true,
+    suspend_start_year: 2027,
     resume_age: 70,
   };
-  jordanProfile.medicare = {
-    enrolled: false,
-    part_a_monthly: null,
-    part_b_monthly: null,
-    part_d_monthly: null,
-    medigap_plan_g_monthly: null,
+  primaryProfile.medicare = {
+    enrolled: true,
+    part_a_monthly: 0,
+    part_b_monthly: 0,
+    part_d_monthly: 0,
+    medigap_plan_g_monthly: 0,
   };
 
-  const taylorProfile = createDefaultPersonProfile('1968-11-22');
-  taylorProfile.social_security = {
+  // Spouse B: Born Sep 1960 -> Age 65 in 2025, claims continuously ($41.4k in 2026 -> ~$44k in 2028)
+  const spouseProfile = createDefaultPersonProfile('1960-09-12');
+  spouseProfile.social_security = {
     receiving: true,
-    monthly_benefit: 2150,
+    monthly_benefit: 3450,
     suspend_fra_to_70: false,
     suspend_start_year: null,
     resume_age: 70,
   };
-  taylorProfile.medicare = {
-    enrolled: false,
-    part_a_monthly: null,
-    part_b_monthly: null,
-    part_d_monthly: null,
-    medigap_plan_g_monthly: null,
+  spouseProfile.medicare = {
+    enrolled: true,
+    part_a_monthly: 0,
+    part_b_monthly: 0,
+    part_d_monthly: 0,
+    medigap_plan_g_monthly: 0,
   };
 
   const setup: SetupConfig = {
     filing_status: 'married_filing_jointly',
     primary_name: 'Taxpayer A',
     spouse_name: 'Spouse B',
-    primary_birth_year: 1965,
-    spouse_birth_year: 1968,
-    primary_profile: jordanProfile,
-    spouse_profile: taylorProfile,
+    primary_birth_year: 1960,
+    spouse_birth_year: 1960,
+    primary_profile: primaryProfile,
+    spouse_profile: spouseProfile,
     business_name: TEST_PERSONA_META.entity_name,
     business_website: TEST_PERSONA_META.website,
     business_ein: TEST_PERSONA_META.entity_ein,
-    home_state: 'TX',
-    secondary_state: '',
+    home_state: 'CA',
+    secondary_state: 'AZ',
     state_revenue_apportionment: {
-      default_split: { TX: 100 },
-      year_overrides: {},
+      default_split: { CA: 50, AZ: 50 },
+      year_overrides: {
+        2029: { CA: 65, AZ: 35 },
+      },
     },
     workspace_profile_kind: 'test_persona',
     deduction_method: 'standard',
-    custom_itemized_deduction: 32000,
+    custom_itemized_deduction: 30000,
     entity_type: 'scorp_llc',
     has_scorp: true,
     has_ss_medicare: true,
     has_stock_basis: true,
-    has_dbp: false,
-    dbp_planned_termination_year: null,
-    post_dbp_profit_sharing_rate: 0.12,
+    has_dbp: true,
+    dbp_planned_termination_year: 2027,
+    post_dbp_profit_sharing_rate: 0.06,
     dbp_actuarial: {
-      historical_high_3_w2: 0,
-      boy_assets_anchor: 0,
+      historical_high_3_w2: 96000,
+      boy_assets_anchor: 420000,
       eoy_assets_anchor_override: null,
-      plan_year_anchor: 1,
-      trust_growth_rate: 0,
-      valuation_interest_rate: 0.05,
+      plan_year_anchor: 6,
+      trust_growth_rate: 0.05,
+      valuation_interest_rate: 0.0475,
     },
     has_401k_or_ira: true,
     has_annuity: false,
     has_pte: false,
-    multi_state_active: false,
-    residency_change_active: false,
+    multi_state_active: true,
+    residency_change_active: true,
     anchor_actuals_year: 2025,
     current_tax_year: 2026,
     forecast_length: 7,
@@ -896,11 +1232,11 @@ export function createTestPersonaPlannerState(allScheduleItemIds: string[]): Pla
       ss_cola_rate: DEFAULT_SS_COLA_FORWARD_RATE,
       medicare_inflation_rate: 0.055,
       irmaa_threshold_growth_rate: DEFAULT_IRMAA_GROWTH_RATE,
-      revenue_growth_rate: 0.045,
+      revenue_growth_rate: 0.03,
       wage_growth_rate: 0.03,
       investment_growth_rate: 0.04,
-      expense_ratio: 0.21,
-      opex_scaling_mode: 'revenue_proportional',
+      expense_ratio: 0.14,
+      opex_scaling_mode: 'fixed_inflation',
     },
     irmaa_threshold_overrides: {},
   };
