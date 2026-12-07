@@ -26,6 +26,7 @@ import { PNL_LINE_ITEMS } from './pnlBalanceSheet';
 import { computeStatutoryEmployerPayrollTaxes } from './scorpShared';
 import { ALL_SCHEDULE_ITEM_IDS } from './scheduleCatalog';
 import { sanitizeLeverDispositions } from './taxReductionLevers';
+import { createEmptyStateWorkDayLogConfig } from './stateWorkDays';
 import { createDefaultPersonProfile } from '../utils/personTax';
 import {
   BLANK_USER_META,
@@ -528,6 +529,7 @@ export function createBlankProfilePlannerState(options: NewProfileOptions): Plan
       opex_scaling_mode: 'revenue_proportional',
     },
     irmaa_threshold_overrides: {},
+    state_workday_log: createEmptyStateWorkDayLogConfig(),
   };
 
   const entityId = `entity-${Date.now().toString(36)}`;

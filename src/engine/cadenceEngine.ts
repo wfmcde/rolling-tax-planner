@@ -8,11 +8,15 @@ import type {
   ComputedTaxYear,
   GlCapitalContributionEntry,
   GlCapitalContributionSummary,
+  GlImportLineProposal,
+  GlImportProposalKey,
+  GlImportReviewState,
   PayeeAliasRule,
   PnlBalanceSheetState,
   PnlLineAmounts,
   PnlLineId,
   SetupConfig,
+  TaxYearRecord,
 } from '../types/tax';
 import {
   PNL_LINE_ITEMS,
@@ -27,7 +31,12 @@ import {
   DEFAULT_PROFILE_SEED,
   isDefaultSeedSetup,
 } from '../data/profiles';
-import { getStateFullName } from '../utils/setupHelpers';
+import {
+  getSetupStates,
+  getStateFullName,
+  resolveStateApportionmentForYear,
+  updateYearStateApportionmentSplit,
+} from '../utils/setupHelpers';
 
 function round2(n: number): number {
   return Math.round(n * 100) / 100;
@@ -3300,4 +3309,641 @@ export function buildStateFromImportedTransactions(
   };
 
   return draft;
+}
+
+export interface NonDestructiveGlImportResult {
+  nextState: CadenceForecasterState;
+  freshProbe: ComputedCadenceForecast;
+  review: GlImportReviewState;
+}
+
+/**
+ * Non-destructive General Ledger / Transaction List import builder:
+ * 1. Refreshes YTD actuals across all P&L and Balance Sheet lines from the newly imported ledger.
+ * 2. Preserves EVERY existing line-item full-year projection by default (without mutating
+ *    any multi-year Seven-Year Horizon projections).
+ * 3. Flags ONLY line items whose YTD actuals changed from the prior baseline (and whose newly
+ *    suggested projection differs from the preserved projection), attaching per-line proposals
+ *    for optional single-row or batch acceptance. Unchanged rows stay quiet with zero projection drift.
+ */
+export function buildNonDestructiveGlImportState(
+  prevState: CadenceForecasterState,
+  transactions: CadenceTransactionRow[],
+  sourceLabel: string,
+  detectedAsOfDate: string | null,
+  detectedYear: number | null,
+  ledgerFormat: 'general_ledger' | 'transaction_list' = 'transaction_list',
+  yearPriorComputed?: ComputedTaxYear,
+  yearProjectedComputed?: ComputedTaxYear,
+  setup?: SetupConfig | null
+): NonDestructiveGlImportResult {
+  const priorForecast = computeCadenceForecast(
+    prevState,
+    yearPriorComputed,
+    yearProjectedComputed,
+    setup ?? undefined
+  );
+
+  // Build candidate with fresh YTD actuals & preserved stream overrides/aliases/smoothing settings
+  const freshCandidateBase = buildStateFromImportedTransactions(
+    transactions,
+    sourceLabel,
+    detectedAsOfDate,
+    detectedYear,
+    prevState.balance_sheet,
+    ledgerFormat,
+    prevState.qbo_expected,
+    {
+      alpha: prevState.exp_smooth_alpha,
+      dayFraction: prevState.exp_smooth_day_fraction,
+    },
+    prevState.payee_aliases,
+    prevState.grouping_mode,
+    setup
+  );
+  const freshCandidate: CadenceForecasterState = {
+    ...freshCandidateBase,
+    stream_overrides: { ...prevState.stream_overrides },
+    pnl_line_overrides: {},
+    last_pushed_at: prevState.last_pushed_at,
+  };
+
+  const freshProbe = computeCadenceForecast(
+    freshCandidate,
+    yearPriorComputed,
+    yearProjectedComputed,
+    setup ?? undefined
+  );
+
+  const preservedPnlOverrides: Partial<Record<PnlLineId, Partial<PnlLineAmounts>>> = {};
+  const proposals: Partial<Record<GlImportProposalKey, GlImportLineProposal>> = {};
+  let changedActualsCount = 0;
+  let unchangedLineCount = 0;
+
+  for (const meta of PNL_LINE_ITEMS) {
+    const priorLine =
+      meta.id === 'schedule_k_interest'
+        ? priorForecast.pnlComputed.scheduleKInterest
+        : priorForecast.pnlComputed.lines[meta.id];
+    const newLine =
+      meta.id === 'schedule_k_interest'
+        ? freshProbe.pnlComputed.scheduleKInterest
+        : freshProbe.pnlComputed.lines[meta.id];
+
+    const priorYtd = round2(priorLine.ytd);
+    const priorProjected = round2(priorLine.projected);
+    const newYtd = round2(newLine.ytd);
+    const suggestedRemaining = round2(newLine.remaining);
+    const suggestedProjected = round2(newLine.projected);
+    const ytdDelta = round2(newYtd - priorYtd);
+    const projDelta = round2(suggestedProjected - priorProjected);
+
+    // Pin remaining so newYtd + remaining === priorProjected exact to the cent by default
+    if (Math.abs(projDelta) >= 0.01) {
+      preservedPnlOverrides[meta.id] = {
+        remaining: round2(priorProjected - newYtd),
+      };
+    }
+
+    if (Math.abs(ytdDelta) >= 0.01) {
+      changedActualsCount++;
+      if (Math.abs(projDelta) >= 0.01) {
+        proposals[meta.id] = {
+          key: meta.id,
+          prior_ytd: priorYtd,
+          new_ytd: newYtd,
+          ytd_delta: ytdDelta,
+          prior_projected: priorProjected,
+          suggested_remaining: suggestedRemaining,
+          suggested_projected: suggestedProjected,
+          projection_delta: projDelta,
+          status: 'pending',
+        };
+      }
+    } else {
+      unchangedLineCount++;
+    }
+  }
+
+  // Balance Sheet / Form 7203 cash-flow lines: refresh YTD actuals while preserving existing projections
+  const priorBs = prevState.balance_sheet;
+  const freshBsRollup = freshProbe.autoBsRollup;
+
+  const priorDrawsYtd = round2(priorBs.member_draws_ytd);
+  const priorDrawsRem = round2(priorBs.member_draws_remaining);
+  const priorDrawsProj = round2(priorDrawsYtd + priorDrawsRem);
+  const newDrawsYtd = round2(freshBsRollup.member_draws_ytd);
+  const suggestedDrawsRem = round2(priorDrawsRem);
+  const suggestedDrawsProj = round2(newDrawsYtd + suggestedDrawsRem);
+  const drawsYtdDelta = round2(newDrawsYtd - priorDrawsYtd);
+  const drawsProjDelta = round2(suggestedDrawsProj - priorDrawsProj);
+  const preservedDrawsRem = round2(priorDrawsProj - newDrawsYtd);
+
+  if (Math.abs(drawsYtdDelta) >= 0.01) {
+    changedActualsCount++;
+    if (Math.abs(drawsProjDelta) >= 0.01) {
+      proposals.member_draws = {
+        key: 'member_draws',
+        prior_ytd: priorDrawsYtd,
+        new_ytd: newDrawsYtd,
+        ytd_delta: drawsYtdDelta,
+        prior_projected: priorDrawsProj,
+        suggested_remaining: suggestedDrawsRem,
+        suggested_projected: suggestedDrawsProj,
+        projection_delta: drawsProjDelta,
+        status: 'pending',
+      };
+    }
+  } else {
+    unchangedLineCount++;
+  }
+
+  const priorCapYtd = round2(priorBs.capital_contributions_ytd);
+  const priorCapRem = round2(priorBs.capital_contributions_remaining);
+  const priorCapProj = round2(priorCapYtd + priorCapRem);
+  const newCapYtd = round2(freshBsRollup.capital_contributions_ytd);
+  const suggestedCapRem = round2(priorCapRem);
+  const suggestedCapProj = round2(newCapYtd + suggestedCapRem);
+  const capYtdDelta = round2(newCapYtd - priorCapYtd);
+  const capProjDelta = round2(suggestedCapProj - priorCapProj);
+  const preservedCapRem = round2(priorCapProj - newCapYtd);
+
+  if (Math.abs(capYtdDelta) >= 0.01) {
+    changedActualsCount++;
+    if (Math.abs(capProjDelta) >= 0.01) {
+      proposals.capital_contributions = {
+        key: 'capital_contributions',
+        prior_ytd: priorCapYtd,
+        new_ytd: newCapYtd,
+        ytd_delta: capYtdDelta,
+        prior_projected: priorCapProj,
+        suggested_remaining: suggestedCapRem,
+        suggested_projected: suggestedCapProj,
+        projection_delta: capProjDelta,
+        status: 'pending',
+      };
+    }
+  } else {
+    unchangedLineCount++;
+  }
+
+  const preservedCcApYe =
+    priorBs.cc_ap_ye !== 0 || priorBs.cc_ap_ytd !== 0
+      ? priorBs.cc_ap_ye
+      : freshBsRollup.cc_ap_ytd;
+
+  const review: GlImportReviewState = {
+    imported_at: new Date().toISOString(),
+    source_label: sourceLabel,
+    as_of_date: freshCandidate.as_of_date,
+    projection_year: freshCandidate.projection_year,
+    proposals,
+    changed_actuals_count: changedActualsCount,
+    unchanged_line_count: unchangedLineCount,
+  };
+
+  const hasProposals = Object.keys(proposals).length > 0;
+
+  const nextState: CadenceForecasterState = {
+    ...freshCandidate,
+    pnl_line_overrides: preservedPnlOverrides,
+    balance_sheet: {
+      ...freshCandidate.balance_sheet,
+      as_of_date: freshCandidate.as_of_date,
+      operating_cash_beg: freshBsRollup.operating_cash_beg,
+      operating_cash_ytd: freshBsRollup.operating_cash_ytd,
+      operating_cash_ye_override: priorBs.operating_cash_ye_override,
+      cc_ap_beg: freshBsRollup.cc_ap_beg,
+      cc_ap_ytd: freshBsRollup.cc_ap_ytd,
+      cc_ap_ye: preservedCcApYe,
+      pension_payable_beg: freshBsRollup.pension_payable_beg,
+      pension_payable_ytd: freshBsRollup.pension_payable_ytd,
+      pension_payable_ye: priorBs.pension_payable_ye,
+      member_draws_ytd: newDrawsYtd,
+      member_draws_remaining: preservedDrawsRem,
+      capital_contributions_ytd: newCapYtd,
+      capital_contributions_remaining: preservedCapRem,
+      beginning_stock_basis_override: priorBs.beginning_stock_basis_override,
+    },
+    gl_import_review: hasProposals ? review : null,
+  };
+
+  return { nextState, freshProbe, review };
+}
+
+/**
+ * Accept or keep/revert the newly suggested projection for ONE changed line item
+ * without altering or resetting any other line item.
+ */
+export function applyGlImportProposalDecision(
+  state: CadenceForecasterState,
+  key: GlImportProposalKey,
+  decision: 'accepted' | 'kept'
+): CadenceForecasterState {
+  const review = state.gl_import_review;
+  const proposal = review?.proposals?.[key];
+  if (!review || !proposal) return state;
+
+  const nextProposals: Partial<Record<GlImportProposalKey, GlImportLineProposal>> = {
+    ...review.proposals,
+    [key]: {
+      ...proposal,
+      status: decision,
+      ...(decision === 'kept' ? { pushed_to_horizon_at: undefined } : {}),
+    },
+  };
+
+  if (key === 'member_draws') {
+    const nextRem =
+      decision === 'accepted'
+        ? proposal.suggested_remaining
+        : round2(proposal.prior_projected - proposal.new_ytd);
+    return {
+      ...state,
+      balance_sheet: {
+        ...state.balance_sheet,
+        member_draws_remaining: nextRem,
+      },
+      gl_import_review: {
+        ...review,
+        proposals: nextProposals,
+      },
+    };
+  }
+
+  if (key === 'capital_contributions') {
+    const nextRem =
+      decision === 'accepted'
+        ? proposal.suggested_remaining
+        : round2(proposal.prior_projected - proposal.new_ytd);
+    return {
+      ...state,
+      balance_sheet: {
+        ...state.balance_sheet,
+        capital_contributions_remaining: nextRem,
+      },
+      gl_import_review: {
+        ...review,
+        proposals: nextProposals,
+      },
+    };
+  }
+
+  const nextOverrides: Partial<Record<PnlLineId, Partial<PnlLineAmounts>>> = {
+    ...state.pnl_line_overrides,
+  };
+  if (decision === 'accepted') {
+    delete nextOverrides[key];
+  } else {
+    nextOverrides[key] = {
+      ...(nextOverrides[key] ?? {}),
+      remaining: round2(proposal.prior_projected - proposal.new_ytd),
+    };
+    delete nextOverrides[key]?.ytd;
+  }
+
+  return {
+    ...state,
+    pnl_line_overrides: nextOverrides,
+    gl_import_review: {
+      ...review,
+      proposals: nextProposals,
+    },
+  };
+}
+
+/**
+ * Batch-apply Accept All Changed or Keep Current across all currently pending
+ * changed line items without resetting already-decided or unchanged lines.
+ */
+export function applyBatchGlImportDecision(
+  state: CadenceForecasterState,
+  decision: 'accepted' | 'kept'
+): CadenceForecasterState {
+  const review = state.gl_import_review;
+  if (!review) return state;
+  const pendingKeys = (Object.keys(review.proposals) as GlImportProposalKey[]).filter(
+    (k) => review.proposals[k]?.status === 'pending'
+  );
+  if (pendingKeys.length === 0) return state;
+
+  let next = state;
+  for (const key of pendingKeys) {
+    next = applyGlImportProposalDecision(next, key, decision);
+  }
+  return next;
+}
+
+/**
+ * Marks a pending GL import proposal as 'kept' when the user manually edits that
+ * row's Remaining or Projected cell directly.
+ */
+export function resolveGlImportProposalOnManualEdit(
+  state: CadenceForecasterState,
+  key: GlImportProposalKey
+): CadenceForecasterState {
+  const review = state.gl_import_review;
+  const proposal = review?.proposals?.[key];
+  if (!review || !proposal || proposal.status !== 'pending') return state;
+  return {
+    ...state,
+    gl_import_review: {
+      ...review,
+      proposals: {
+        ...review.proposals,
+        [key]: {
+          ...proposal,
+          status: 'kept',
+        },
+      },
+    },
+  };
+}
+
+/**
+ * Records that one or more accepted GL import proposals have been pushed to the Seven-Year Horizon.
+ */
+export function markGlImportProposalsPushed(
+  state: CadenceForecasterState,
+  keys: GlImportProposalKey[],
+  pushedAt: string
+): CadenceForecasterState {
+  const review = state.gl_import_review;
+  if (!review || keys.length === 0) return state;
+  let mutated = false;
+  const nextProposals: Partial<Record<GlImportProposalKey, GlImportLineProposal>> = {
+    ...review.proposals,
+  };
+  for (const key of keys) {
+    const existing = nextProposals[key];
+    if (existing && existing.status === 'accepted') {
+      nextProposals[key] = { ...existing, pushed_to_horizon_at: pushedAt };
+      mutated = true;
+    }
+  }
+  if (!mutated) return state;
+  return {
+    ...state,
+    gl_import_review: {
+      ...review,
+      proposals: nextProposals,
+    },
+  };
+}
+
+const OPEX_EXCL_PAYROLL_KEYS = new Set<GlImportProposalKey>([
+  'rents',
+  'ca_ftb_tax',
+  'professional_fees',
+  'subscriptions_software',
+  'telephone_internet',
+  'travel',
+  'meals_gross',
+  'office_expense',
+  'insurance',
+  'utilities',
+  'bank_payroll_fees',
+  'other_deductions',
+]);
+
+/**
+ * Selectively pushes ONLY the specified accepted GL line item(s) to the target
+ * projection year in the Seven-Year Horizon without resetting unrelated lines
+ * or altering any other tax year.
+ */
+export function applySelectedGlLinesToHorizonPlan(
+  prevSetup: SetupConfig,
+  prevYears: TaxYearRecord[],
+  lineKeys: GlImportProposalKey[],
+  pnlSnapshot: PnlBalanceSheetState,
+  pnlComp: ComputedPnlBalanceSheet,
+  proposals?: Partial<Record<GlImportProposalKey, GlImportLineProposal>>
+): { nextSetup: SetupConfig; nextYears: TaxYearRecord[] } {
+  const keySet = new Set<GlImportProposalKey>(lineKeys);
+  if (keySet.size === 0) return { nextSetup: prevSetup, nextYears: prevYears };
+
+  const targetYear = pnlSnapshot.projection_year || prevSetup.current_tax_year || 2026;
+  const targetRec = prevYears.find((y) => y.tax_year === targetYear);
+  if (!targetRec || targetRec.is_locked_actuals) {
+    return { nextSetup: prevSetup, nextYears: prevYears };
+  }
+
+  const { primaryStateCode, secondaryStateCode, hasSecondaryState } = getSetupStates(prevSetup);
+  const resolvedTarget = resolveStateApportionmentForYear(prevSetup, targetYear);
+  const activeCodes =
+    resolvedTarget.activeStates.length > 0
+      ? resolvedTarget.activeStates
+      : primaryStateCode
+      ? hasSecondaryState && secondaryStateCode
+        ? [primaryStateCode, secondaryStateCode]
+        : [primaryStateCode]
+      : [];
+  const hasSecond = Boolean(
+    prevSetup.multi_state_active || hasSecondaryState || activeCodes.length >= 2
+  );
+  const pCode =
+    activeCodes[0] || primaryStateCode || prevYears[0]?.state_filings[0]?.state_code || 'HOME';
+  const sCode =
+    activeCodes[1] || secondaryStateCode || prevYears[0]?.state_filings[1]?.state_code || 'OTHER';
+
+  let nextSetup = prevSetup;
+
+  const nextYears = prevYears.map((yr) => {
+    if (yr.tax_year !== targetYear) return yr;
+
+    let nextForm1040 = { ...yr.form_1040 };
+    let nextScorp = { ...yr.scorp_1120s };
+    let nextDbp = { ...yr.dbp_and_retirement };
+    let nextStateFilings = yr.state_filings;
+
+    // 1. Revenue lines (CA / AZ) — update only selected state(s) and recompute split
+    if (keySet.has('ca_revenue') || keySet.has('az_revenue')) {
+      const nextCaRev = keySet.has('ca_revenue')
+        ? Math.round(Math.max(0, pnlComp.lines.ca_revenue.projected))
+        : yr.scorp_1120s.ca_revenue;
+      const nextAzRev = hasSecond
+        ? keySet.has('az_revenue')
+          ? Math.round(Math.max(0, pnlComp.lines.az_revenue.projected))
+          : yr.scorp_1120s.az_revenue
+        : 0;
+      const nextTotalRev = Math.max(0, nextCaRev + nextAzRev);
+      const caApp = nextTotalRev > 0 ? nextCaRev / nextTotalRev : 0;
+      const azApp = nextTotalRev > 0 ? nextAzRev / nextTotalRev : 0;
+
+      const nextBreakdown = hasSecond
+        ? activeCodes.map((code, idx) => ({
+            state_code: code,
+            apportionment_percent:
+              idx === 0
+                ? Number((caApp * 100).toFixed(2))
+                : idx === 1
+                ? Number((azApp * 100).toFixed(2))
+                : 0,
+          }))
+        : primaryStateCode
+        ? [{ state_code: primaryStateCode, apportionment_percent: 100 }]
+        : [];
+
+      nextScorp = {
+        ...nextScorp,
+        ca_revenue: nextCaRev,
+        az_revenue: nextAzRev,
+        gross_receipts_revenue: nextTotalRev,
+        state_sourcing_breakdown: nextBreakdown,
+        auto_sync_k1: true,
+      };
+      nextStateFilings = yr.state_filings.map((sf) =>
+        sf.state_code === pCode
+          ? { ...sf, state_apportionment_factor: hasSecond ? caApp : 1 }
+          : hasSecond && sf.state_code === sCode
+          ? { ...sf, state_apportionment_factor: azApp }
+          : hasSecond && activeCodes.includes(sf.state_code)
+          ? { ...sf, state_apportionment_factor: 0 }
+          : sf
+      );
+
+      if (nextTotalRev > 0 && hasSecond && activeCodes.length >= 2) {
+        const nextPrimaryPct = Math.round((nextCaRev / nextTotalRev) * 1000) / 10;
+        const nextSecondaryPct = Math.round((100 - nextPrimaryPct) * 10) / 10;
+        const splitMap: Record<string, number> = {};
+        for (const code of activeCodes) {
+          if (code === pCode) splitMap[code] = nextPrimaryPct;
+          else if (code === sCode) splitMap[code] = nextSecondaryPct;
+          else splitMap[code] = 0;
+        }
+        nextSetup = updateYearStateApportionmentSplit(prevSetup, targetYear, splitMap);
+      }
+    }
+
+    // 2. Officer / Spouse W-2 wages
+    if (keySet.has('bill_officer_w2') || keySet.has('debra_salaries_wages')) {
+      const nextBillW2 = keySet.has('bill_officer_w2')
+        ? Math.round(Math.max(0, pnlComp.lines.bill_officer_w2.projected))
+        : yr.scorp_1120s.bill_w2_wages;
+      const nextDebraW2 = keySet.has('debra_salaries_wages')
+        ? Math.round(Math.max(0, pnlComp.lines.debra_salaries_wages.projected))
+        : yr.scorp_1120s.debra_w2_wages;
+      const nextTotalW2 = nextBillW2 + nextDebraW2;
+      nextScorp = {
+        ...nextScorp,
+        bill_w2_wages: nextBillW2,
+        debra_w2_wages: nextDebraW2,
+        officer_w2_wages: nextTotalW2,
+        auto_sync_k1: true,
+      };
+      nextForm1040 = {
+        ...nextForm1040,
+        w2_wages_total: nextTotalW2,
+      };
+    }
+
+    // 3. DBP contribution
+    if (keySet.has('dbp_contribution')) {
+      const dbpContrib = Math.round(Math.max(0, pnlComp.lines.dbp_contribution.projected));
+      nextDbp = {
+        ...nextDbp,
+        dbp_actual_contribution: dbpContrib,
+        dbp_max_deductible_contribution: Math.max(
+          nextDbp.dbp_max_deductible_contribution,
+          dbpContrib
+        ),
+      };
+    }
+
+    // 4. SEHI / Medicare premiums
+    if (keySet.has('sehi_medicare')) {
+      const sehiProjected = Math.round(Math.max(0, pnlComp.lines.sehi_medicare.projected));
+      nextForm1040 = {
+        ...nextForm1040,
+        health_insurance_premiums: sehiProjected,
+        sehi_medicare_override: sehiProjected,
+      };
+    }
+
+    // 5. Payroll taxes
+    if (keySet.has('payroll_taxes')) {
+      nextScorp = {
+        ...nextScorp,
+        payroll_taxes_input: Math.round(Math.max(0, pnlComp.lines.payroll_taxes.projected)),
+        auto_sync_k1: true,
+      };
+    }
+
+    // 6. Operating expenses (excluding payroll taxes): apply exact deductible delta(s) without resetting unrelated OpEx
+    const selectedOpExKeys = Array.from(keySet).filter((k) => OPEX_EXCL_PAYROLL_KEYS.has(k));
+    if (selectedOpExKeys.length > 0) {
+      let hasAllProposalDeltas = Boolean(proposals);
+      let deductibleOpExDelta = 0;
+      for (const k of selectedOpExKeys) {
+        const prop = proposals?.[k];
+        if (!prop) {
+          hasAllProposalDeltas = false;
+          break;
+        }
+        const factor = k === 'meals_gross' ? 0.5 : 1;
+        deductibleOpExDelta += prop.projection_delta * factor;
+      }
+
+      const nextOpEx = hasAllProposalDeltas
+        ? Math.max(0, Math.round(yr.scorp_1120s.operating_expenses + deductibleOpExDelta))
+        : Math.round(Math.max(0, pnlComp.totalOperatingExpensesExclPayroll.projected));
+
+      nextScorp = {
+        ...nextScorp,
+        operating_expenses: nextOpEx,
+        operating_expenses_override:
+          prevSetup.assumptions.opex_scaling_mode === 'revenue_proportional'
+            ? nextOpEx
+            : nextScorp.operating_expenses_override,
+        use_detailed_1120s_deductions: false,
+        auto_sync_k1: true,
+      };
+
+      if (keySet.has('meals_gross')) {
+        nextScorp = {
+          ...nextScorp,
+          schedule_k_nondeductible_expenses: Math.round(
+            Math.max(0, pnlComp.mealsNondeductible50.projected)
+          ),
+        };
+      }
+    }
+
+    // 7. Schedule K interest income
+    if (keySet.has('schedule_k_interest')) {
+      nextScorp = {
+        ...nextScorp,
+        schedule_k_interest_income: Math.round(Math.max(0, pnlComp.scheduleKInterest.projected)),
+      };
+    }
+
+    // 8. Member draws
+    if (keySet.has('member_draws')) {
+      nextScorp = {
+        ...nextScorp,
+        scorp_distributions_total: Math.round(Math.max(0, pnlComp.projectedDrawsTotal)),
+      };
+    }
+
+    // 9. Capital contributions
+    if (keySet.has('capital_contributions')) {
+      const capContrib = Math.round(Math.max(0, pnlComp.projectedCapitalContributionsTotal));
+      nextScorp = {
+        ...nextScorp,
+        capital_contributions: capContrib,
+        capital_contributions_source:
+          capContrib > 0 ? 'gl_import' : nextScorp.capital_contributions_source,
+      };
+    }
+
+    return {
+      ...yr,
+      form_1040: nextForm1040,
+      scorp_1120s: nextScorp,
+      dbp_and_retirement: nextDbp,
+      state_filings: nextStateFilings,
+    };
+  });
+
+  return { nextSetup, nextYears };
 }

@@ -32,6 +32,9 @@ import type {
   CadenceGroupingMode,
   ComputedTaxYear,
   GlCapitalContributionSummary,
+  GlImportLineProposal,
+  GlImportProposalKey,
+  GlImportReviewState,
   GuardrailAcknowledgment,
   LocalIdentityOverlay,
   PayeeAliasMatchType,
@@ -58,13 +61,16 @@ import { getSetupBusinessIdentity, getSetupStates } from '../utils/setupHelpers'
 import {
   DEFAULT_EXP_SMOOTH_ALPHA,
   aggregateCadenceStateRevenue,
-  buildStateFromImportedTransactions,
+  applyBatchGlImportDecision,
+  applyGlImportProposalDecision,
+  buildNonDestructiveGlImportState,
   clampExpSmoothAlpha,
   computeCadenceForecast,
   createInitialCadenceForecasterState,
   extractGlCapitalContributions,
   parseQboTransactionArrayBuffer,
   parseQboTransactionText,
+  resolveGlImportProposalOnManualEdit,
   type AuditRowCategory,
   type ComputedCadenceForecast,
   type ParsedQboTransactionsResult,
@@ -105,6 +111,11 @@ interface TransactionCadenceViewProps {
     pnlSnapshot: PnlBalanceSheetState,
     computed: ComputedPnlBalanceSheet
   ) => PushToHorizonImpact | void;
+  onPushSelectedLinesToHorizon?: (
+    lineKeys: GlImportProposalKey[],
+    pnlSnapshot: PnlBalanceSheetState,
+    computed: ComputedPnlBalanceSheet
+  ) => PushToHorizonImpact | void;
   onNavigate: (tab: WorkspaceTab) => void;
   onExportShadowReturn?: () => void;
   exportingShadowReturn?: boolean;
@@ -117,6 +128,7 @@ interface PendingLedgerImportPreview {
   parsed: ParsedQboTransactionsResult;
   nextState: CadenceForecasterState;
   previewForecast: ComputedCadenceForecast;
+  review: GlImportReviewState;
   capContrib: GlCapitalContributionSummary;
 }
 
@@ -231,6 +243,7 @@ export const TransactionCadenceView: React.FC<TransactionCadenceViewProps> = ({
   onSyncGlCapitalContributionsByYear,
   onUpdatePlanningGoals,
   onPushTo2026Schedule,
+  onPushSelectedLinesToHorizon,
   onNavigate,
   onExportShadowReturn,
   exportingShadowReturn,
@@ -505,24 +518,13 @@ export const TransactionCadenceView: React.FC<TransactionCadenceViewProps> = ({
     sourceLabel: string,
     origin: 'file' | 'paste'
   ) => {
-    const nextState = buildStateFromImportedTransactions(
+    const { nextState, freshProbe, review } = buildNonDestructiveGlImportState(
+      cadenceState,
       parsed.transactions,
       sourceLabel,
       parsed.detectedAsOfDate,
       parsed.detectedYear,
-      cadenceState.balance_sheet,
       parsed.ledgerFormat,
-      cadenceState.qbo_expected,
-      {
-        alpha: cadenceState.exp_smooth_alpha,
-        dayFraction: cadenceState.exp_smooth_day_fraction,
-      },
-      cadenceState.payee_aliases,
-      cadenceState.grouping_mode,
-      setup
-    );
-    const previewForecast = computeCadenceForecast(
-      nextState,
       year2025Computed,
       year2026Computed,
       setup
@@ -537,30 +539,26 @@ export const TransactionCadenceView: React.FC<TransactionCadenceViewProps> = ({
       origin,
       parsed,
       nextState,
-      previewForecast,
+      previewForecast: freshProbe,
+      review,
       capContrib,
     });
   };
 
   const handleConfirmPendingImport = () => {
     if (!pendingImport) return;
-    const { parsed, nextState, capContrib, sourceLabel, origin } = pendingImport;
+    const { parsed, nextState, review, sourceLabel, origin } = pendingImport;
+    // Actuals-only refresh by default: updates YTD actuals while preserving all existing
+    // line-item and multi-year Seven-Year Horizon projections until explicitly accepted.
     onUpdateCadenceState(() => nextState);
 
-    const matchedYears = Object.entries(capContrib.capital_contributions_added)
-      .map(([yr, amt]) => ({ year: Number(yr), amount: amt }))
-      .sort((a, b) => a.year - b.year);
-
-    if (matchedYears.length > 0 && onSyncGlCapitalContributionsByYear) {
-      onSyncGlCapitalContributionsByYear(capContrib.capital_contributions_added);
-    }
-
-    const capSummaryNote =
-      matchedYears.length > 0
-        ? ` Capital Contributions (Basis Added) synced: ${matchedYears
-            .map((m) => `${m.year} ${formatCurrency(m.amount)}`)
-            .join(', ')} — Ending Stock Basis updated automatically.`
-        : '';
+    const flaggedCount = Object.keys(review.proposals).length;
+    const reviewNote =
+      flaggedCount > 0
+        ? ` Existing line-item and 7-Year Horizon projections preserved — ${flaggedCount} changed ${
+            flaggedCount === 1 ? 'line has' : 'lines have'
+          } optional new projections flagged below (${review.unchanged_line_count} unchanged lines quiet).`
+        : ' Existing line-item and 7-Year Horizon projections preserved (no actuals changes required projection updates).';
 
     if (origin === 'paste') {
       setPasteText('');
@@ -568,11 +566,168 @@ export const TransactionCadenceView: React.FC<TransactionCadenceViewProps> = ({
     setPendingImport(null);
     setShowImportPanel(false);
     setBannerMessage({
-      type: matchedYears.length > 0 ? 'push' : 'import',
-      text: `Imported ${parsed.transactions.length} rows from "${sourceLabel}" (${
+      type: 'import',
+      text: `Refreshed YTD actuals from ${parsed.transactions.length} rows in "${sourceLabel}" (${
         parsed.ledgerFormat === 'general_ledger' ? 'QBO General Ledger' : 'QBO Transaction List'
-      } · As-Of ${nextState.as_of_date}).${capSummaryNote}`,
+      } · As-Of ${nextState.as_of_date}).${reviewNote}`,
     });
+  };
+
+  const glImportReview = cadenceState.gl_import_review ?? null;
+  const glProposalsList = useMemo(
+    () =>
+      Object.values(glImportReview?.proposals ?? {}).filter(
+        (p): p is GlImportLineProposal => Boolean(p)
+      ),
+    [glImportReview]
+  );
+  const pendingGlProposals = useMemo(
+    () => glProposalsList.filter((p) => p.status === 'pending'),
+    [glProposalsList]
+  );
+  const acceptedGlProposals = useMemo(
+    () => glProposalsList.filter((p) => p.status === 'accepted'),
+    [glProposalsList]
+  );
+  const keptGlProposals = useMemo(
+    () => glProposalsList.filter((p) => p.status === 'kept'),
+    [glProposalsList]
+  );
+
+  const handleAcceptSingleProposal = (key: GlImportProposalKey) => {
+    onUpdateCadenceState((prev) => applyGlImportProposalDecision(prev, key, 'accepted'));
+  };
+
+  const handleKeepSingleProposal = (key: GlImportProposalKey) => {
+    onUpdateCadenceState((prev) => applyGlImportProposalDecision(prev, key, 'kept'));
+  };
+
+  const handleBatchAcceptChanged = () => {
+    if (pendingGlProposals.length === 0) return;
+    onUpdateCadenceState((prev) => applyBatchGlImportDecision(prev, 'accepted'));
+  };
+
+  const handleBatchKeepCurrent = () => {
+    if (pendingGlProposals.length === 0) return;
+    onUpdateCadenceState((prev) => applyBatchGlImportDecision(prev, 'kept'));
+  };
+
+  const handleDismissGlReview = () => {
+    onUpdateCadenceState((prev) => ({
+      ...prev,
+      gl_import_review: null,
+    }));
+  };
+
+  const handlePushAcceptedLines = (keys: GlImportProposalKey[]) => {
+    if (keys.length === 0) return;
+    const impact = onPushSelectedLinesToHorizon
+      ? onPushSelectedLinesToHorizon(keys, pnlState, computed)
+      : onPushTo2026Schedule(pnlState, computed);
+    const labelSummary =
+      keys.length === 1
+        ? keys[0] === 'member_draws'
+          ? 'Member Draws'
+          : keys[0] === 'capital_contributions'
+          ? 'Capital Contributions'
+          : lineLabelMap.get(keys[0]) ?? keys[0]
+        : `${keys.length} accepted lines`;
+    if (impact) {
+      setPushToast(impact);
+      setBannerMessage({
+        type: 'push',
+        text: `Pushed ${labelSummary} to ${impact.taxYear} Seven-Year Horizon — Updated ${
+          impact.taxYear
+        } K-1: ${formatCurrency(impact.newK1)} (${formatSignedDelta(
+          impact.k1Delta
+        )}) · Total All-In Tax: ${formatCurrency(impact.newAllInTax)} (${formatSignedDelta(
+          impact.taxDelta
+        )}). Other lines were not reset.`,
+      });
+    } else {
+      setBannerMessage({
+        type: 'push',
+        text: `Pushed ${labelSummary} to ${pnlState.projection_year} Seven-Year Horizon without resetting other lines.`,
+      });
+    }
+  };
+
+  const renderGlProposalControls = (key: GlImportProposalKey) => {
+    const prop = glImportReview?.proposals?.[key];
+    if (!prop) return null;
+
+    if (prop.status === 'pending') {
+      return (
+        <div className="no-print-screen print:hidden mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px]">
+          <span className="inline-flex items-center gap-1 font-mono text-amber-900 bg-amber-100/80 border border-amber-200 rounded px-1.5 py-0.5">
+            Actuals {formatSignedDelta(prop.ytd_delta)} · New Proj{' '}
+            <strong>{formatCurrencyExact(prop.suggested_projected)}</strong> (
+            {formatSignedDelta(prop.projection_delta)})
+          </span>
+          <button
+            type="button"
+            onClick={() => handleAcceptSingleProposal(key)}
+            className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-semibold text-white bg-teal-800 hover:bg-teal-900 rounded transition-colors whitespace-nowrap"
+          >
+            <CheckCircle2 className="w-3 h-3" />
+            Accept New Projection
+          </button>
+          <button
+            type="button"
+            onClick={() => handleKeepSingleProposal(key)}
+            className="px-2 py-0.5 text-[10px] font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded transition-colors whitespace-nowrap"
+          >
+            Keep Current
+          </button>
+        </div>
+      );
+    }
+
+    if (prop.status === 'accepted') {
+      return (
+        <div className="no-print-screen print:hidden mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px]">
+          <span className="inline-flex items-center gap-1 font-medium text-emerald-900 bg-emerald-50 border border-emerald-200 rounded px-1.5 py-0.5">
+            <CheckCircle2 className="w-3 h-3 text-emerald-700" />
+            New Projection Accepted ({formatSignedDelta(prop.projection_delta)})
+          </span>
+          {onPushSelectedLinesToHorizon && (
+            <button
+              type="button"
+              onClick={() => handlePushAcceptedLines([key])}
+              className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-semibold text-teal-900 bg-teal-50 border border-teal-300 hover:bg-teal-100 rounded transition-colors whitespace-nowrap"
+              title="Push only this accepted line to the Seven-Year Horizon without resetting other lines"
+            >
+              <Send className="w-2.5 h-2.5" />
+              {prop.pushed_to_horizon_at ? 'Re-Push to Horizon' : 'Push to Horizon'}
+            </button>
+          )}
+          {prop.pushed_to_horizon_at && (
+            <span className="text-[10px] font-medium text-teal-800">Pushed</span>
+          )}
+          <button
+            type="button"
+            onClick={() => handleKeepSingleProposal(key)}
+            className="text-[10px] font-medium text-slate-500 hover:text-slate-800 underline whitespace-nowrap"
+          >
+            Keep Prior ({formatCurrencyExact(prop.prior_projected)})
+          </button>
+        </div>
+      );
+    }
+
+    return (
+      <div className="no-print-screen print:hidden mt-1 flex flex-wrap items-center gap-1.5 text-[10px] text-slate-500">
+        <span>Prior projection kept ({formatCurrencyExact(prop.prior_projected)})</span>
+        <span aria-hidden="true">·</span>
+        <button
+          type="button"
+          onClick={() => handleAcceptSingleProposal(key)}
+          className="font-medium text-teal-700 hover:text-teal-900 underline whitespace-nowrap"
+        >
+          Accept New Projection ({formatCurrencyExact(prop.suggested_projected)})
+        </button>
+      </div>
+    );
   };
 
   // File upload handler (CSV / TSV / XLSX / XLS)
@@ -867,13 +1022,14 @@ export const TransactionCadenceView: React.FC<TransactionCadenceViewProps> = ({
         nextOv.remaining = round2(parsed - currentVals.ytd);
       }
 
-      return {
+      const updated: CadenceForecasterState = {
         ...prev,
         pnl_line_overrides: {
           ...prev.pnl_line_overrides,
           [lineId]: nextOv,
         },
       };
+      return col === 'ytd' ? updated : resolveGlImportProposalOnManualEdit(updated, lineId);
     });
   };
 
@@ -924,10 +1080,20 @@ export const TransactionCadenceView: React.FC<TransactionCadenceViewProps> = ({
       } else {
         nextBs[field] = parsed;
       }
-      return {
+      const updated: CadenceForecasterState = {
         ...prev,
         balance_sheet: nextBs,
       };
+      if (field === 'member_draws_remaining' || field === 'member_draws_projected') {
+        return resolveGlImportProposalOnManualEdit(updated, 'member_draws');
+      }
+      if (
+        field === 'capital_contributions_remaining' ||
+        field === 'capital_contributions_projected'
+      ) {
+        return resolveGlImportProposalOnManualEdit(updated, 'capital_contributions');
+      }
+      return updated;
     });
   };
 
@@ -1612,8 +1778,37 @@ export const TransactionCadenceView: React.FC<TransactionCadenceViewProps> = ({
                     className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold text-white bg-teal-800 rounded-md hover:bg-teal-900 transition-colors whitespace-nowrap"
                   >
                     <CheckCircle2 className="w-3.5 h-3.5" />
-                    Confirm &amp; Apply Import
+                    Confirm &amp; Refresh Actuals
                   </button>
+                </div>
+              </div>
+
+              <div className="rounded-md bg-white border border-teal-200 px-3.5 py-2.5 text-[11px] text-slate-700 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-start gap-2">
+                  <ShieldCheck className="w-4 h-4 text-teal-700 shrink-0 mt-0.5" />
+                  <span>
+                    <strong className="text-slate-900">Actuals-Only Refresh by Default:</strong>{' '}
+                    Confirming updates YTD actuals while preserving all existing line-item and 7-Year
+                    Horizon projections.{' '}
+                    {Object.keys(pendingImport.review.proposals).length > 0 ? (
+                      <>
+                        <strong className="font-mono text-teal-900">
+                          {Object.keys(pendingImport.review.proposals).length}
+                        </strong>{' '}
+                        changed{' '}
+                        {Object.keys(pendingImport.review.proposals).length === 1
+                          ? 'line item'
+                          : 'line items'}{' '}
+                        will show an <em>Accept New Projection</em> control below;{' '}
+                        <strong className="font-mono text-slate-800">
+                          {pendingImport.review.unchanged_line_count}
+                        </strong>{' '}
+                        unchanged lines stay quiet.
+                      </>
+                    ) : (
+                      <>All line items match prior baseline projections with no review needed.</>
+                    )}
+                  </span>
                 </div>
               </div>
 
@@ -3221,6 +3416,76 @@ export const TransactionCadenceView: React.FC<TransactionCadenceViewProps> = ({
           </div>
         </div>
 
+        {/* Non-Destructive GL Import Projection Review Bar (Batch Controls) */}
+        {glImportReview && glProposalsList.length > 0 && (
+          <div className="no-print-screen print:hidden px-5 py-3 bg-amber-50/70 border-b border-amber-200 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-start gap-2 text-xs text-slate-800">
+              <Info className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+              <div>
+                <div className="font-semibold text-slate-900">
+                  General Ledger Actuals Refreshed (As-Of {glImportReview.as_of_date}) — Existing
+                  Projections Preserved
+                </div>
+                <div className="text-[11px] text-slate-600 mt-0.5">
+                  <strong className="font-mono text-slate-900">{glProposalsList.length}</strong>{' '}
+                  changed {glProposalsList.length === 1 ? 'line item' : 'line items'} flagged (
+                  <strong className="font-mono text-amber-900">{pendingGlProposals.length}</strong>{' '}
+                  pending ·{' '}
+                  <strong className="font-mono text-emerald-800">
+                    {acceptedGlProposals.length}
+                  </strong>{' '}
+                  accepted ·{' '}
+                  <strong className="font-mono text-slate-700">{keptGlProposals.length}</strong>{' '}
+                  kept) · {glImportReview.unchanged_line_count} unchanged lines quiet.
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {pendingGlProposals.length > 0 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleBatchAcceptChanged}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-teal-800 hover:bg-teal-900 rounded-md transition-colors whitespace-nowrap"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    Accept All Changed ({pendingGlProposals.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleBatchKeepCurrent}
+                    className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md transition-colors whitespace-nowrap"
+                  >
+                    Keep Current ({pendingGlProposals.length})
+                  </button>
+                </>
+              )}
+              {acceptedGlProposals.length > 0 && onPushSelectedLinesToHorizon && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    handlePushAcceptedLines(acceptedGlProposals.map((p) => p.key))
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-teal-900 bg-teal-50 border border-teal-300 hover:bg-teal-100 rounded-md transition-colors whitespace-nowrap"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  Push Accepted to 7-Year Horizon ({acceptedGlProposals.length})
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleDismissGlReview}
+                title="Dismiss review bar (keeps your accepted and preserved projections)"
+                aria-label="Dismiss GL import review bar"
+                className="p-1.5 text-slate-400 hover:text-slate-700 rounded transition-colors"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
+
         <div>
           <table className="w-full table-fixed text-left border-collapse">
             <thead>
@@ -3254,10 +3519,23 @@ export const TransactionCadenceView: React.FC<TransactionCadenceViewProps> = ({
                       const lineOv = cadenceState.pnl_line_overrides[item.id];
                       const hasRemOv = lineOv?.remaining !== undefined;
                       const hasYtdOv = lineOv?.ytd !== undefined;
+                      const proposal = glImportReview?.proposals?.[item.id];
+                      const isPreservedFromImport =
+                        hasRemOv &&
+                        Boolean(glImportReview) &&
+                        proposal?.status !== 'accepted';
 
                       return (
                         <React.Fragment key={item.id}>
-                          <tr className="hover:bg-slate-50/60 transition-colors">
+                          <tr
+                            className={`transition-colors ${
+                              proposal?.status === 'pending'
+                                ? 'bg-amber-50/35 hover:bg-amber-50/55'
+                                : proposal?.status === 'accepted'
+                                ? 'bg-emerald-50/25 hover:bg-emerald-50/45'
+                                : 'hover:bg-slate-50/60'
+                            }`}
+                          >
                             <td className="py-2 px-4 align-top">
                               <div className="font-medium text-slate-800">{label}</div>
                               <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400 mt-0.5">
@@ -3269,6 +3547,7 @@ export const TransactionCadenceView: React.FC<TransactionCadenceViewProps> = ({
                                   </>
                                 )}
                               </div>
+                              {renderGlProposalControls(item.id)}
                             </td>
                             <td className="py-2 px-3 text-right align-top">
                               {renderEditableCell(
@@ -3290,7 +3569,9 @@ export const TransactionCadenceView: React.FC<TransactionCadenceViewProps> = ({
                                 (d) => commitPnlEdit(item.id, 'remaining', d),
                                 {
                                   allowMathExpression: true,
-                                  subLabel: hasRemOv
+                                  subLabel: isPreservedFromImport
+                                    ? 'Preserved'
+                                    : hasRemOv
                                     ? 'Manual'
                                     : (item.id === 'dbp_contribution' ||
                                         item.id === 'employer_401k') &&
@@ -3559,7 +3840,15 @@ export const TransactionCadenceView: React.FC<TransactionCadenceViewProps> = ({
                   </div>
                 </td>
               </tr>
-              <tr className="hover:bg-slate-50/60 transition-colors">
+              <tr
+                className={`transition-colors ${
+                  glImportReview?.proposals?.schedule_k_interest?.status === 'pending'
+                    ? 'bg-amber-50/35 hover:bg-amber-50/55'
+                    : glImportReview?.proposals?.schedule_k_interest?.status === 'accepted'
+                    ? 'bg-emerald-50/25 hover:bg-emerald-50/45'
+                    : 'hover:bg-slate-50/60'
+                }`}
+              >
                 <td className="py-2 px-4 align-top">
                   <div className="font-medium text-slate-800">{SCHEDULE_K_LINE_META.label}</div>
                   <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400 mt-0.5">
@@ -3567,6 +3856,7 @@ export const TransactionCadenceView: React.FC<TransactionCadenceViewProps> = ({
                     <span aria-hidden="true">·</span>
                     <span>QBO: Interest Income · Increases Form 7203 basis</span>
                   </div>
+                  {renderGlProposalControls('schedule_k_interest')}
                 </td>
                 <td className="py-2 px-3 text-right align-top">
                   {renderEditableCell(
@@ -3579,7 +3869,19 @@ export const TransactionCadenceView: React.FC<TransactionCadenceViewProps> = ({
                   {renderEditableCell(
                     'pnl:schedule_k_interest:rem',
                     computed.scheduleKInterest.remaining,
-                    (d) => commitPnlEdit('schedule_k_interest', 'remaining', d)
+                    (d) => commitPnlEdit('schedule_k_interest', 'remaining', d),
+                    {
+                      subLabel:
+                        cadenceState.pnl_line_overrides.schedule_k_interest?.remaining !==
+                          undefined &&
+                        Boolean(glImportReview) &&
+                        glImportReview?.proposals?.schedule_k_interest?.status !== 'accepted'
+                          ? 'Preserved'
+                          : cadenceState.pnl_line_overrides.schedule_k_interest?.remaining !==
+                            undefined
+                          ? 'Manual'
+                          : undefined,
+                    }
                   )}
                 </td>
                 <td className="py-2 px-3 text-right align-top bg-teal-50/20">
@@ -3881,22 +4183,31 @@ export const TransactionCadenceView: React.FC<TransactionCadenceViewProps> = ({
                     </td>
                   </tr>
 
-                  <tr className="hover:bg-slate-50/60">
-                    <td className="py-2 px-4">
+                  <tr
+                    className={`transition-colors ${
+                      glImportReview?.proposals?.capital_contributions?.status === 'pending'
+                        ? 'bg-amber-50/35 hover:bg-amber-50/55'
+                        : glImportReview?.proposals?.capital_contributions?.status === 'accepted'
+                        ? 'bg-emerald-50/25 hover:bg-emerald-50/45'
+                        : 'hover:bg-slate-50/60'
+                    }`}
+                  >
+                    <td className="py-2 px-4 align-top">
                       <div className="font-medium text-slate-800">+ Capital Contributions</div>
                       <div className="text-[11px] text-slate-400">Adds dollar-for-dollar basis</div>
+                      {renderGlProposalControls('capital_contributions')}
                     </td>
-                    <td className="py-2 px-2.5 text-right">
+                    <td className="py-2 px-2.5 text-right align-top">
                       {renderEditableCell('bs:cap_ytd', bs.capital_contributions_ytd, (d) =>
                         commitBsField('capital_contributions_ytd', d)
                       )}
                     </td>
-                    <td className="py-2 px-2.5 text-right">
+                    <td className="py-2 px-2.5 text-right align-top">
                       {renderEditableCell('bs:cap_rem', bs.capital_contributions_remaining, (d) =>
                         commitBsField('capital_contributions_remaining', d)
                       )}
                     </td>
-                    <td className="py-2 px-4 text-right bg-teal-50/20">
+                    <td className="py-2 px-4 text-right align-top bg-teal-50/20">
                       {renderEditableCell(
                         'bs:cap_proj',
                         computed.projectedCapitalContributionsTotal,
@@ -3915,24 +4226,33 @@ export const TransactionCadenceView: React.FC<TransactionCadenceViewProps> = ({
                     </td>
                   </tr>
 
-                  <tr className="hover:bg-slate-50/60">
-                    <td className="py-2 px-4">
+                  <tr
+                    className={`transition-colors ${
+                      glImportReview?.proposals?.member_draws?.status === 'pending'
+                        ? 'bg-amber-50/35 hover:bg-amber-50/55'
+                        : glImportReview?.proposals?.member_draws?.status === 'accepted'
+                        ? 'bg-emerald-50/25 hover:bg-emerald-50/45'
+                        : 'hover:bg-slate-50/60'
+                    }`}
+                  >
+                    <td className="py-2 px-4 align-top">
                       <div className="font-medium text-slate-800">− Member Draws / Distributions</div>
                       <div className="text-[11px] text-slate-400">
                         QBO: Member Draws · YTD + Planned Remaining (two-way editable)
                       </div>
+                      {renderGlProposalControls('member_draws')}
                     </td>
-                    <td className="py-2 px-2.5 text-right">
+                    <td className="py-2 px-2.5 text-right align-top">
                       {renderEditableCell('bs:draws_ytd', bs.member_draws_ytd, (d) =>
                         commitBsField('member_draws_ytd', d)
                       )}
                     </td>
-                    <td className="py-2 px-2.5 text-right">
+                    <td className="py-2 px-2.5 text-right align-top">
                       {renderEditableCell('bs:draws_rem', bs.member_draws_remaining, (d) =>
                         commitBsField('member_draws_remaining', d)
                       )}
                     </td>
-                    <td className="py-2 px-4 text-right bg-teal-50/20">
+                    <td className="py-2 px-4 text-right align-top bg-teal-50/20">
                       {renderEditableCell(
                         'bs:draws_proj',
                         computed.projectedDrawsTotal,

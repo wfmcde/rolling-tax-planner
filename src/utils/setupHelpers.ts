@@ -1,6 +1,7 @@
 import type {
   SetupConfig,
   StateApportionmentSplit,
+  StateFilingInputs,
   StateRevenueApportionmentConfig,
   TaxYearRecord,
 } from '../types/tax';
@@ -896,6 +897,134 @@ export interface YearResidencySummary {
  * per-year `state_filings[]`, falling back to `fallbackHomeState` only when no
  * resident/part-year filing exists on that year.
  */
+const SHORT_MONTH_NAMES = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+] as const;
+
+export function formatShortMonthDay(isoDate: string | undefined): string {
+  if (!isoDate || !/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) return '';
+  const [, mmStr, ddStr] = isoDate.split('-');
+  const monthIdx = Number(mmStr) - 1;
+  const day = Number(ddStr);
+  if (monthIdx < 0 || monthIdx > 11 || !Number.isFinite(day) || day < 1 || day > 31) return '';
+  return `${SHORT_MONTH_NAMES[monthIdx]} ${day}`;
+}
+
+export function formatPartYearDateWindow(
+  startDate: string | undefined,
+  endDate: string | undefined,
+  taxYear: number
+): string {
+  const jan1 = `${taxYear}-01-01`;
+  const dec31 = `${taxYear}-12-31`;
+  const shortStart = formatShortMonthDay(startDate);
+  const shortEnd = formatShortMonthDay(endDate);
+
+  if (startDate === jan1 && shortEnd && endDate !== dec31) {
+    return `thru ${shortEnd}`;
+  }
+  if (shortStart && startDate !== jan1 && endDate === dec31) {
+    return `from ${shortStart}`;
+  }
+  if (shortStart && shortEnd) {
+    return `${shortStart}–${shortEnd}`;
+  }
+  if (shortStart) return `from ${shortStart}`;
+  if (shortEnd) return `thru ${shortEnd}`;
+  return '';
+}
+
+/**
+ * Formats a state card header sub-label synced strictly with the active
+ * residency_status, residency_start_date, and residency_end_date without
+ * altering tax, apportionment, or day-count math.
+ */
+export function formatStateReturnTypeLabel(
+  sf: StateFilingInputs,
+  taxYear: number,
+  hasScorp = true
+): string {
+  const code = sanitizeStateCode(sf.state_code) || sf.state_code || 'STATE';
+  const existing = (sf.state_return_type || '').trim();
+  const isNoTax = NO_INCOME_TAX_STATE_CODES.has(code);
+
+  if (sf.residency_status === 'part_year_resident') {
+    const windowText = formatPartYearDateWindow(
+      sf.residency_start_date,
+      sf.residency_end_date,
+      taxYear
+    );
+    if (code === 'CA') {
+      return `CA Form 540NR (Part-Year${windowText ? ` ${windowText}` : ''})${
+        hasScorp ? ' + CA 100S' : ''
+      }`;
+    }
+    if (code === 'AZ') {
+      return `AZ Form 140PY (Part-Year${windowText ? ` ${windowText}` : ''})${
+        hasScorp ? ' + AZ 120S' : ''
+      }`;
+    }
+    if (isNoTax) {
+      return `${code} Part-Year Resident (${windowText ? `${windowText} · ` : ''}0% Personal Tax)`;
+    }
+    return `${code} Part-Year Resident${windowText ? ` (${windowText})` : ''}${
+      hasScorp ? ` + ${code} S-Corp` : ''
+    }`;
+  }
+
+  if (sf.residency_status === 'resident') {
+    if (
+      existing &&
+      existing.toUpperCase().startsWith(code) &&
+      !/part-year/i.test(existing) &&
+      !/non-resident/i.test(existing)
+    ) {
+      return existing;
+    }
+    if (code === 'CA') {
+      return `CA Form 540 (Full-Year Resident)${hasScorp ? ' + CA 100S' : ''}`;
+    }
+    if (code === 'AZ') {
+      return `AZ Form 140 (Full-Year Resident)${hasScorp ? ' + AZ 120S' : ''}`;
+    }
+    if (isNoTax) {
+      return `${code} Full-Year Resident (0% Personal Income Tax)`;
+    }
+    return `${code} Full-Year Resident${hasScorp ? ` + ${code} S-Corp` : ''}`;
+  }
+
+  // non_resident
+  if (
+    existing &&
+    existing.toUpperCase().startsWith(code) &&
+    !/part-year/i.test(existing) &&
+    !/full-year/i.test(existing)
+  ) {
+    return existing;
+  }
+  if (code === 'CA') {
+    return `CA Form 540NR (Non-Resident)${hasScorp ? ' + CA 100S' : ''}`;
+  }
+  if (code === 'AZ') {
+    return `AZ Form 140NR (Non-Resident)${hasScorp ? ' + AZ 120S' : ''}`;
+  }
+  if (isNoTax) {
+    return `${code} Non-Resident (0% Personal Income Tax)`;
+  }
+  return `${code} Non-Resident Personal${hasScorp ? ' + S-Corp' : ''}`;
+}
+
 export function resolveResidencyForYear(
   years: TaxYearRecord[] | undefined,
   taxYear: number,
@@ -933,14 +1062,14 @@ export function resolveResidencyForYear(
   if (partYears.length > 0) {
     const codes = partYears.map((sf) => sanitizeStateCode(sf.state_code)).filter(Boolean);
     const arrival = partYears[partYears.length - 1];
-    const moveDate = arrival?.residency_start_date;
-    const shortDate =
-      moveDate && /^\d{4}-\d{2}-\d{2}$/.test(moveDate)
-        ? (() => {
-            const [, mm, dd] = moveDate.split('-');
-            const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-            return `${months[Number(mm) - 1] ?? mm} ${Number(dd)}`;
-          })()
+    const shortDate = formatShortMonthDay(arrival?.residency_start_date);
+    const singleWindow =
+      partYears.length === 1
+        ? formatPartYearDateWindow(
+            partYears[0].residency_start_date,
+            partYears[0].residency_end_date,
+            taxYear
+          )
         : '';
     const primary = codes[codes.length - 1] ?? fallback;
     return {
@@ -951,7 +1080,7 @@ export function resolveResidencyForYear(
       label:
         codes.length >= 2
           ? `${codes.join(' → ')}${shortDate ? ` (${shortDate})` : ''}`
-          : `${codes[0]} (Part-Year)`,
+          : `${codes[0]} (Part-Year${singleWindow ? ` ${singleWindow}` : ''})`,
     };
   }
 

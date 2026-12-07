@@ -320,6 +320,14 @@ function scrubCadenceForExport(
           }))
         : [],
     transactions_stripped: !includeRawLedgerTransactions,
+    ...(cadence.gl_import_review
+      ? {
+          gl_import_review: {
+            ...cadence.gl_import_review,
+            source_label: scrubPiiFromFreeText(cadence.gl_import_review.source_label ?? '', known),
+          },
+        }
+      : {}),
   };
 }
 
@@ -371,11 +379,31 @@ export function deidentifyProfileForExport(
     ? `${NEUTRAL_ENTITY_LABEL} (${neutralHousehold})`
     : neutralHousehold;
 
+  const scrubbedWorkDayLog = setup.state_workday_log
+    ? {
+        ...setup.state_workday_log,
+        custom_holidays: Array.isArray(setup.state_workday_log.custom_holidays)
+          ? setup.state_workday_log.custom_holidays.map((h) => ({
+              ...h,
+              name: scrubPiiFromFreeText(h.name ?? '', known) || 'Custom Holiday',
+            }))
+          : [],
+        overrides: Array.isArray(setup.state_workday_log.overrides)
+          ? setup.state_workday_log.overrides.map((o) => ({
+              ...o,
+              ...(o.label ? { label: scrubPiiFromFreeText(o.label, known) } : {}),
+              ...(o.note ? { note: scrubPiiFromFreeText(o.note, known) } : {}),
+            }))
+          : [],
+      }
+    : undefined;
+
   const scrubbedSetup: SetupConfig = {
     ...setup,
     primary_name: NEUTRAL_PRIMARY_LABEL,
     spouse_name: isMfj ? NEUTRAL_SPOUSE_LABEL : '',
     business_name: neutralEntity,
+    ...(scrubbedWorkDayLog ? { state_workday_log: scrubbedWorkDayLog } : {}),
   };
   delete (scrubbedSetup as unknown as Record<string, unknown>).business_ein;
   delete (scrubbedSetup as unknown as Record<string, unknown>).business_website;

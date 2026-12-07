@@ -25,6 +25,7 @@ import {
 import type {
   CadenceForecasterState,
   FormsCheckAcknowledgment,
+  GlImportProposalKey,
   GuardrailAcknowledgment,
   LocalIdentityOverlay,
   MultiProfileStore,
@@ -58,8 +59,10 @@ import {
 } from './engine/pnlBalanceSheet';
 import {
   aggregateCadenceStateRevenue,
+  applySelectedGlLinesToHorizonPlan,
   computeCadenceForecast,
   createInitialCadenceForecasterState,
+  markGlImportProposalsPushed,
 } from './engine/cadenceEngine';
 import { reconcilePnlStateToHorizonRevenue } from './engine/cpaHorizonSummary';
 import { evaluateAllPlanningGoals, resolvePlanningGoals } from './engine/planningGoals';
@@ -1266,16 +1269,74 @@ export function App() {
           ...pnlSnapshot,
           last_pushed_at: pushedAt,
         },
-        cadence_forecaster: {
-          ...baseCadence,
-          balance_sheet: {
-            ...baseCadence.balance_sheet,
-            capital_contributions_ytd: pnlSnapshot.balance_sheet.capital_contributions_ytd,
-            capital_contributions_remaining:
-              pnlSnapshot.balance_sheet.capital_contributions_remaining,
+        cadence_forecaster: markGlImportProposalsPushed(
+          {
+            ...baseCadence,
+            balance_sheet: {
+              ...baseCadence.balance_sheet,
+              capital_contributions_ytd: pnlSnapshot.balance_sheet.capital_contributions_ytd,
+              capital_contributions_remaining:
+                pnlSnapshot.balance_sheet.capital_contributions_remaining,
+            },
+            last_pushed_at: pushedAt,
           },
+          Object.keys(baseCadence.gl_import_review?.proposals ?? {}) as GlImportProposalKey[],
+          pushedAt
+        ),
+      });
+    });
+    return impact;
+  };
+
+  const handlePushSelectedLinesToHorizon = (
+    lineKeys: GlImportProposalKey[],
+    pnlSnapshot: PnlBalanceSheetState,
+    pnlComp: ComputedPnlBalanceSheet
+  ): PushToHorizonImpact => {
+    const targetYear = pnlSnapshot.projection_year || state.setup.current_tax_year || 2026;
+    const currentProposals = state.cadence_forecaster?.gl_import_review?.proposals;
+    const { nextSetup, nextYears } = applySelectedGlLinesToHorizonPlan(
+      state.setup,
+      state.years,
+      lineKeys,
+      pnlSnapshot,
+      pnlComp,
+      currentProposals
+    );
+    const impact = computePushImpact(state, nextSetup, nextYears, targetYear);
+    setState((prev) => {
+      const baseCadence =
+        prev.cadence_forecaster ??
+        createInitialCadenceForecasterState(
+          computed[0]?.scorp_out.stock_basis_ending ?? 0,
+          [],
+          prev.setup
+        );
+      const res = applySelectedGlLinesToHorizonPlan(
+        prev.setup,
+        prev.years,
+        lineKeys,
+        pnlSnapshot,
+        pnlComp,
+        baseCadence.gl_import_review?.proposals
+      );
+      const pushedAt = new Date().toISOString();
+      return reconcileDerivedPlannerState({
+        ...prev,
+        setup: res.nextSetup,
+        years: res.nextYears,
+        pnl_balance_sheet: {
+          ...pnlSnapshot,
           last_pushed_at: pushedAt,
         },
+        cadence_forecaster: markGlImportProposalsPushed(
+          {
+            ...baseCadence,
+            last_pushed_at: pushedAt,
+          },
+          lineKeys,
+          pushedAt
+        ),
       });
     });
     return impact;
@@ -2290,7 +2351,7 @@ export function App() {
       {/* Main Content Shell */}
       <div className="flex-1 lg:pl-64 print:pl-0 flex flex-col min-w-0">
         {/* Unified Sticky Top Shell: Testing Mode Safety Banner + Main Header */}
-        <div className="no-print sticky top-0 z-20">
+        <div className="no-print sticky top-0 z-[35]">
           {workspaceMode !== 'my_profile' && (
             <div
               role="status"
@@ -2892,6 +2953,7 @@ export function App() {
               onSyncGlCapitalContributionsByYear={handleSyncGlCapitalContributionsByYear}
               onUpdatePlanningGoals={handleUpdatePlanningGoals}
               onPushTo2026Schedule={handlePushCadenceTo2026Schedule}
+              onPushSelectedLinesToHorizon={handlePushSelectedLinesToHorizon}
               onNavigate={setActiveTab}
               onExportShadowReturn={handleExportShadowReturn}
               exportingShadowReturn={exportingShadowReturn}
@@ -3207,6 +3269,7 @@ export function App() {
                       onSyncGlCapitalContributionsByYear={noop}
                       onUpdatePlanningGoals={noop}
                       onPushTo2026Schedule={noopPushImpact}
+                      onPushSelectedLinesToHorizon={noopPushImpact}
                       onNavigate={noop}
                       onExportShadowReturn={noop}
                       exportingShadowReturn={false}

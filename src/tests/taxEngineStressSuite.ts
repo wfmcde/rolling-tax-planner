@@ -23,6 +23,11 @@ import {
   STATE_TAX_RULES,
 } from '../engine/taxEngine';
 import {
+  PRE_FRA_SS_SUSPENSION_BADGE,
+  PRE_FRA_SS_SUSPENSION_BUTTON_HINT,
+  PRE_FRA_SS_SUSPENSION_NOTE,
+  evaluatePreFraSsSuspensionForProfile,
+  evaluatePreFraSsSuspensionForYear,
   formatMarginalBracketSummary,
   formatRothIraGuardrailSummary,
 } from '../utils/personTax';
@@ -40,6 +45,7 @@ import {
   reconcilePnlStateToHorizonRevenue,
 } from '../engine/cpaHorizonSummary';
 import {
+  buildCpaPackageMetadata,
   buildCpaProjectionCsv,
   calculatePnlBalanceSheet,
   createInitialPnlBalanceSheetState,
@@ -57,9 +63,18 @@ import {
 } from '../engine/irmaa';
 import {
   aggregateCadenceStateRevenue,
+  applyBatchGlImportDecision,
+  applyGlImportProposalDecision,
+  applySelectedGlLinesToHorizonPlan,
+  buildNonDestructiveGlImportState,
+  buildStateFromImportedTransactions,
   computeCadenceForecast,
+  markGlImportProposalsPushed,
+  resolveGlImportProposalOnManualEdit,
 } from '../engine/cadenceEngine';
 import {
+  formatPartYearDateWindow,
+  formatStateReturnTypeLabel,
   resolveResidencyForYear,
   setYearStateApportionmentOverride,
   summarizeResidencyTimeline,
@@ -69,10 +84,16 @@ import { evaluateMathExpression } from '../utils/mathExpression';
 import {
   ALL_SCREENS_EXPORT_ORDER,
   buildAllScreensPdfFilename,
+  collectBlocksFromDom,
   extractNodeText,
+  resolvePdfTableColumnStyles,
   sanitizePdfText,
 } from '../utils/screenPdfExport';
-import { DEFAULT_PROFILE_SEED, isDefaultSeedSetup } from '../data/profiles';
+import {
+  DEFAULT_PROFILE_SEED,
+  isDefaultSeedSetup,
+  sanitizeDemoBaselineState,
+} from '../data/profiles';
 import {
   AUDIT_FIXTURE_PROFILE_NAME,
   buildDeterministicAuditFixtureJson,
@@ -93,6 +114,17 @@ import {
 import { calculateMarginalTaxSavings } from '../utils/marginalSavings';
 import { createDefaultPersonProfile } from '../utils/personTax';
 import { buildShadowTaxReturnWorkbook } from '../utils/shadowReturnExport';
+import {
+  computeStateWorkDaySummaryForYear,
+  createEmptyStateWorkDayLogConfig,
+  evaluateWorkDayOverrideEntry,
+  getUsFederalHolidaysForYear,
+  reorderWorkDayOverrides,
+  resolveConfiguredHolidaysForYear,
+  shouldShowWorkDaySummaryInCpaPackage,
+} from '../engine/stateWorkDays';
+import { deidentifyProfileForExport } from '../utils/exportImport';
+import { buildStandalonePrintHtml } from '../components/CpaPrintPackageModal';
 
 // ============================================================================
 // Types & Public Dev Verification Interface
@@ -4626,6 +4658,1709 @@ function runPhase1BoundaryMatrix(failures: StressTestFailure[]): number {
     }
   });
 
+  // B21: State Work-Day Override Log (Weekdays, Holidays, End-Minus-1, Isolation, Zero Tax Drift & CPA Package)
+  const wdBase = normalizePlannerState(createInitialBaselineState());
+  runCase(
+    'B21',
+    'State Work-Day Override Log (Weekdays, Holidays, End-Minus-1, Isolation, Zero Tax Drift & CPA Package)',
+    wdBase,
+    (_comp, push) => {
+      // 1. 2026 calendar pool math: 365 cal - 104 weekends - 11 federal holidays (incl. observed Jul 3) = 250 eligible work days
+      const emptyCfg = createEmptyStateWorkDayLogConfig('WA');
+      const fed2026 = getUsFederalHolidaysForYear(2026);
+      const hasObservedJuly3 = fed2026.some((h) => h.date === '2026-07-03');
+      if (fed2026.length !== 11 || !hasObservedJuly3) {
+        push(
+          'Boundary B21',
+          2026,
+          `2026 federal holidays mismatch: count=${fed2026.length}, hasObservedJuly3=${hasObservedJuly3}`
+        );
+      }
+      const sum2026Empty = computeStateWorkDaySummaryForYear(2026, emptyCfg, wdBase.setup);
+      if (
+        sum2026Empty.totalCalendarDays !== 365 ||
+        sum2026Empty.weekendDays !== 104 ||
+        sum2026Empty.weekdayHolidays.length !== 11 ||
+        sum2026Empty.eligibleWorkDays !== 250 ||
+        sum2026Empty.spouses.length !== 2 ||
+        sum2026Empty.spouses.some(
+          (sp) => sp.netDefaultStateDays !== 250 || sp.overriddenEligibleDays !== 0
+        )
+      ) {
+        push(
+          'Boundary B21',
+          2026,
+          `2026 empty WA pool mismatch: cal=${sum2026Empty.totalCalendarDays}, wknd=${sum2026Empty.weekendDays}, hol=${sum2026Empty.weekdayHolidays.length}, elig=${sum2026Empty.eligibleWorkDays}`
+        );
+      }
+
+      // 2. Exact include_start_date, exclude_end_minus_1, exclude_weekends, exclude_holidays rules
+      // 2026-01-12 (Mon) .. 2026-01-23 (Fri) contains Sat/Sun Jan 17-18 and MLK Day Mon Jan 19
+      const holMap2026 = new Map(
+        resolveConfiguredHolidaysForYear(2026, emptyCfg).map((h) => [h.date, h.name] as const)
+      );
+      const baseEntry = {
+        id: 't-jan',
+        spouse: 'primary' as const,
+        location_code: 'CA',
+        label: 'CA Client Site',
+        start_date: '2026-01-12',
+        end_date: '2026-01-23',
+        include_start_date: true,
+        exclude_end_minus_1: false,
+        exclude_weekends: true,
+        exclude_holidays: true,
+      };
+      const evalStd = evaluateWorkDayOverrideEntry(baseEntry, 2026, holMap2026);
+      const evalEndMinus1 = evaluateWorkDayOverrideEntry(
+        { ...baseEntry, exclude_end_minus_1: true },
+        2026,
+        holMap2026
+      );
+      const evalExclStartAndEndMinus1 = evaluateWorkDayOverrideEntry(
+        { ...baseEntry, include_start_date: false, exclude_end_minus_1: true },
+        2026,
+        holMap2026
+      );
+      const evalInclHolidays = evaluateWorkDayOverrideEntry(
+        { ...baseEntry, exclude_holidays: false },
+        2026,
+        holMap2026
+      );
+      const evalInclAll = evaluateWorkDayOverrideEntry(
+        { ...baseEntry, exclude_weekends: false, exclude_holidays: false },
+        2026,
+        holMap2026
+      );
+      const evalSingleDayEndMinus1 = evaluateWorkDayOverrideEntry(
+        {
+          ...baseEntry,
+          start_date: '2026-03-02',
+          end_date: '2026-03-02',
+          exclude_end_minus_1: true,
+        },
+        2026,
+        holMap2026
+      );
+
+      if (
+        evalStd.totalCountedDays !== 9 ||
+        evalStd.weekendsExcluded !== 2 ||
+        evalStd.holidaysExcluded !== 1 ||
+        evalEndMinus1.effectiveEndDate !== '2026-01-22' ||
+        evalEndMinus1.totalCountedDays !== 8 ||
+        evalExclStartAndEndMinus1.effectiveStartDate !== '2026-01-13' ||
+        evalExclStartAndEndMinus1.totalCountedDays !== 7 ||
+        evalInclHolidays.totalCountedDays !== 10 ||
+        evalInclHolidays.eligibleWorkDaysCounted !== 9 ||
+        evalInclHolidays.extraNonEligibleDays !== 1 ||
+        evalInclAll.totalCountedDays !== 12 ||
+        evalInclAll.extraNonEligibleDays !== 3 ||
+        evalSingleDayEndMinus1.totalCountedDays !== 0
+      ) {
+        push(
+          'Boundary B21',
+          2026,
+          `Override rule toggles mismatch: std=${evalStd.totalCountedDays}, endM1=${evalEndMinus1.totalCountedDays}, exStartEndM1=${evalExclStartAndEndMinus1.totalCountedDays}, inclHol=${evalInclHolidays.totalCountedDays}, inclAll=${evalInclAll.totalCountedDays}, singleEndM1=${evalSingleDayEndMinus1.totalCountedDays}`
+        );
+      }
+
+      // 3. Overlap deduplication + pool conservation invariant (netDefault + overridden === 250)
+      const overlapCfg = {
+        ...emptyCfg,
+        overrides: [
+          {
+            id: 'ov-1',
+            spouse: 'primary' as const,
+            location_code: 'CA',
+            label: 'CA Engagement',
+            start_date: '2026-02-09',
+            end_date: '2026-02-20', // 10 weekdays minus Presidents' Day (Feb 16) = 9 eligible
+            include_start_date: true,
+            exclude_end_minus_1: false,
+            exclude_weekends: true,
+            exclude_holidays: true,
+          },
+          {
+            id: 'ov-2',
+            spouse: 'primary' as const,
+            location_code: 'HI',
+            label: 'HI Away Window',
+            start_date: '2026-02-18', // overlaps Feb 18, 19, 20 (3 eligible days) + adds Feb 23, 24 (2 new eligible days)
+            end_date: '2026-02-25', // with end-minus-1 -> effective end Feb 24
+            include_start_date: true,
+            exclude_end_minus_1: true,
+            exclude_weekends: true,
+            exclude_holidays: true,
+          },
+          {
+            id: 'ov-3',
+            spouse: 'spouse' as const,
+            location_code: 'CA',
+            label: 'CA Site Review',
+            start_date: '2026-05-22', // Fri May 22, Memorial Day Mon May 25 skipped, Tue May 26..Thu May 28 -> 4 eligible days
+            end_date: '2026-05-29',
+            include_start_date: true,
+            exclude_end_minus_1: true,
+            exclude_weekends: true,
+            exclude_holidays: true,
+          },
+        ],
+      };
+      const overlapSum = computeStateWorkDaySummaryForYear(2026, overlapCfg, wdBase.setup);
+      const pSum = overlapSum.spouses.find((s) => s.spouse === 'primary')!;
+      const sSum = overlapSum.spouses.find((s) => s.spouse === 'spouse')!;
+      const pLocTotal = pSum.locationBreakdown.reduce((acc, b) => acc + b.eligibleDays, 0);
+      const pOverriddenLocTotal = pSum.locationBreakdown
+        .filter((b) => !b.isDefault)
+        .reduce((acc, b) => acc + b.eligibleDays, 0);
+      if (
+        pSum.overlapDays !== 3 ||
+        pSum.overriddenEligibleDays !== 11 ||
+        pSum.netDefaultStateDays !== 239 ||
+        pSum.netDefaultStateDays + pSum.overriddenEligibleDays !== overlapSum.eligibleWorkDays ||
+        pLocTotal !== overlapSum.eligibleWorkDays ||
+        pOverriddenLocTotal !== pSum.overriddenEligibleDays ||
+        sSum.overriddenEligibleDays !== 4 ||
+        sSum.netDefaultStateDays !== 246
+      ) {
+        push(
+          'Boundary B21',
+          2026,
+          `Overlap/pool conservation mismatch: pOverlap=${pSum.overlapDays}, pOver=${pSum.overriddenEligibleDays}, pNet=${pSum.netDefaultStateDays}, sOver=${sSum.overriddenEligibleDays}, sNet=${sSum.netDefaultStateDays}`
+        );
+      }
+
+      // 4. Multi-year spanning range clamping & custom/excluded holidays
+      const spanCfg = {
+        ...emptyCfg,
+        excluded_federal_holidays: ['2026-07-03'],
+        custom_holidays: [{ date: '2026-04-15', name: 'Tax Day Firm Closure' }],
+        overrides: [
+          {
+            id: 'ov-span',
+            spouse: 'primary' as const,
+            location_code: 'CA',
+            start_date: '2025-12-29',
+            end_date: '2026-01-05',
+            include_start_date: true,
+            exclude_end_minus_1: false,
+            exclude_weekends: true,
+            exclude_holidays: true,
+          },
+        ],
+      };
+      const span2025 = computeStateWorkDaySummaryForYear(2025, spanCfg, wdBase.setup);
+      const span2026 = computeStateWorkDaySummaryForYear(2026, spanCfg, wdBase.setup);
+      if (
+        span2025.spouses[0].overriddenEligibleDays !== 3 || // Dec 29, 30, 31
+        span2026.spouses[0].overriddenEligibleDays !== 2 || // Jan 2, Jan 5 (Jan 1 holiday, Jan 3-4 weekend)
+        span2026.eligibleWorkDays !== 250 // -1 excluded Jul 3, +1 custom Apr 15 => still 250
+      ) {
+        push(
+          'Boundary B21',
+          2026,
+          `Multi-year clamp/holiday customization mismatch: y25=${span2025.spouses[0].overriddenEligibleDays}, y26=${span2026.spouses[0].overriddenEligibleDays}, elig26=${span2026.eligibleWorkDays}`
+        );
+      }
+
+      // 5. Profile isolation: My Profile vs Website Sample vs Blank User vs sanitizeDemoBaselineState
+      const sampleStateWd = normalizePlannerState(buildFreshTestPersonaRecord().state);
+      const blankStateWd = normalizePlannerState(buildFreshBlankUserRecord().state);
+      const sanitizedDemoWd = sanitizeDemoBaselineState(
+        {
+          ...wdBase,
+          setup: { ...wdBase.setup, state_workday_log: overlapCfg },
+        },
+        {
+          name: 'Demo Isolation Check',
+          filing_status: 'married_filing_jointly',
+          primary_name: 'Alex',
+          spouse_name: 'Jordan',
+          tax_year: 2026,
+          entity_type: 'scorp_llc',
+          entity_name: 'Clean Advisory LLC',
+          entity_ein: '99-9999999',
+          template: 'sample_oss',
+          modules: {
+            has_scorp: true,
+            has_ss_medicare: false,
+            has_dbp: false,
+            multi_state_active: true,
+            has_stock_basis: true,
+          },
+        },
+        'Clean Advisory LLC',
+        '99-9999999'
+      );
+      if (
+        (wdBase.setup.state_workday_log?.overrides.length ?? -1) !== 0 ||
+        (sampleStateWd.setup.state_workday_log?.overrides.length ?? 0) < 3 ||
+        (blankStateWd.setup.state_workday_log?.overrides.length ?? -1) !== 0 ||
+        shouldShowWorkDaySummaryInCpaPackage(blankStateWd.setup) !== false ||
+        shouldShowWorkDaySummaryInCpaPackage(sampleStateWd.setup) !== true ||
+        (sanitizedDemoWd.setup.state_workday_log?.overrides.length ?? -1) !== 0
+      ) {
+        push(
+          'Boundary B21',
+          2026,
+          `Profile isolation failed: base=${wdBase.setup.state_workday_log?.overrides.length}, sample=${sampleStateWd.setup.state_workday_log?.overrides.length}, blank=${blankStateWd.setup.state_workday_log?.overrides.length}, sanitized=${sanitizedDemoWd.setup.state_workday_log?.overrides.length}`
+        );
+      }
+
+      // 6. Zero impact on tax or revenue apportionment math across all 7 years
+      const compBeforeWd = calculateSixYearPlan(wdBase.setup, wdBase.years);
+      const wdWithOverridesSetup: SetupConfig = {
+        ...wdBase.setup,
+        state_workday_log: overlapCfg,
+      };
+      const compAfterWd = calculateSixYearPlan(wdWithOverridesSetup, wdBase.years);
+      if (JSON.stringify(compBeforeWd) !== JSON.stringify(compAfterWd)) {
+        push(
+          'Boundary B21',
+          2026,
+          `State Work-Day Override Log altered tax or revenue apportionment math!`
+        );
+      }
+
+      // 7. Read-only CPA Print Package HTML & CSV include State Work-Day Override Log Summary
+      const wdPnlState = wdBase.pnl_balance_sheet ?? createInitialPnlBalanceSheetState();
+      const wdPnl = calculatePnlBalanceSheet(
+        wdPnlState,
+        compAfterWd[0],
+        compAfterWd[1],
+        wdWithOverridesSetup
+      );
+      const wdEntityName = wdWithOverridesSetup.business_name || 'Entity';
+      const wdEntityEin = wdWithOverridesSetup.business_ein || '';
+      const wdMeta = buildCpaPackageMetadata(
+        wdWithOverridesSetup,
+        wdPnlState,
+        wdPnl,
+        wdEntityName,
+        wdEntityEin
+      );
+      const wdCsv = buildCpaProjectionCsv(
+        wdWithOverridesSetup,
+        wdPnlState,
+        wdPnl,
+        wdEntityName,
+        wdEntityEin,
+        undefined,
+        compAfterWd
+      );
+      const wdHtml = buildStandalonePrintHtml({
+        setup: wdWithOverridesSetup,
+        pnlState: wdPnlState,
+        computed: wdPnl,
+        computedYears: compAfterWd,
+        entityName: wdEntityName,
+        entityEin: wdEntityEin,
+        primaryName: wdWithOverridesSetup.primary_name || 'Taxpayer A',
+        spouseName: wdWithOverridesSetup.spouse_name || 'Spouse B',
+        generatedOn: '2026-06-01',
+        meta: wdMeta,
+        basisRows: {
+          billBeg: 0,
+          debraBeg: 0,
+          posInc: 0,
+          billInc: 0,
+          debraInc: 0,
+          ordLoss: 0,
+          billLoss: 0,
+          debraLoss: 0,
+          posInt: 0,
+          billInt: 0,
+          debraInt: 0,
+          billCap: 0,
+          debraCap: 0,
+          billDraws: 0,
+          debraDraws: 0,
+          billNonded: 0,
+          debraNonded: 0,
+        },
+        acknowledgedGuardrails: [],
+        activeGuardrailCount: 0,
+      });
+      if (
+        !wdCsv.includes('STATE WORK-DAY OVERRIDE LOG SUMMARY') ||
+        !wdCsv.includes('WORK-DAY OVERRIDE RANGES') ||
+        !wdCsv.includes('239') ||
+        !wdHtml.includes('State Work-Day Override Log Summary') ||
+        !wdHtml.includes('239') ||
+        !wdHtml.includes('246') ||
+        !wdHtml.includes('HI Away Window')
+      ) {
+        push(
+          'Boundary B21',
+          2026,
+          `CPA Print Package HTML/CSV missing State Work-Day Override Log Summary`
+        );
+      }
+
+      // 8. De-identified JSON export scrubs PII from override labels/notes while preserving dates, codes, and rules
+      const piiProfile = {
+        id: 'wd-pii-test',
+        name: 'Work-Day PII Test',
+        entity_name: wdEntityName,
+        entity_ein: wdEntityEin,
+        notes: '',
+        created_at: '2026-01-01T00:00:00.000Z',
+        updated_at: '2026-01-01T00:00:00.000Z',
+        state: {
+          ...wdBase,
+          setup: {
+            ...wdWithOverridesSetup,
+            state_workday_log: {
+              ...overlapCfg,
+              overrides: [
+                {
+                  ...overlapCfg.overrides[0],
+                  label: `${wdBase.setup.primary_name} CA trip`,
+                  note: `Email ${wdBase.setup.primary_name}@example.com at 123 Main Street`,
+                },
+              ],
+            },
+          },
+        },
+      };
+      const deidWd = deidentifyProfileForExport(piiProfile);
+      const exportedOv = deidWd.state.setup.state_workday_log?.overrides[0];
+      if (
+        !exportedOv ||
+        exportedOv.start_date !== '2026-02-09' ||
+        exportedOv.location_code !== 'CA' ||
+        exportedOv.exclude_weekends !== true ||
+        (wdBase.setup.primary_name &&
+          (exportedOv.label?.includes(wdBase.setup.primary_name) ||
+            exportedOv.note?.includes(wdBase.setup.primary_name))) ||
+        exportedOv.note?.includes('@example.com')
+      ) {
+        push(
+          'Boundary B21',
+          2026,
+          `De-identified export failed to preserve structure or scrub PII on work-day override: label="${exportedOv?.label}", note="${exportedOv?.note}"`
+        );
+      }
+
+      // 9. Custom row reorder persistence, day-count/tax invariance, and CPA Print Package/CSV/JSON order
+      const reorderBaseEntries = [
+        {
+          id: 'r-ca-jan',
+          spouse: 'primary' as const,
+          location_code: 'CA',
+          label: 'Jan CA Onsite',
+          start_date: '2026-01-12',
+          end_date: '2026-01-16',
+          include_start_date: true,
+          exclude_end_minus_1: true,
+          exclude_weekends: true,
+          exclude_holidays: true,
+        },
+        {
+          id: 'r-other-yr',
+          spouse: 'primary' as const,
+          location_code: 'AZ',
+          label: '2027 AZ Visit',
+          start_date: '2027-03-01',
+          end_date: '2027-03-05',
+          include_start_date: true,
+          exclude_end_minus_1: false,
+          exclude_weekends: true,
+          exclude_holidays: true,
+        },
+        {
+          id: 'r-hi-mar',
+          spouse: 'spouse' as const,
+          location_code: 'HI',
+          label: 'Mar HI Retreat',
+          start_date: '2026-03-09',
+          end_date: '2026-03-13',
+          include_start_date: true,
+          exclude_end_minus_1: false,
+          exclude_weekends: true,
+          exclude_holidays: true,
+        },
+        {
+          id: 'r-ca-jun',
+          spouse: 'primary' as const,
+          location_code: 'CA',
+          label: 'Jun CA Board',
+          start_date: '2026-06-08',
+          end_date: '2026-06-12',
+          include_start_date: true,
+          exclude_end_minus_1: true,
+          exclude_weekends: true,
+          exclude_holidays: true,
+        },
+      ];
+      // Drag spouse HI row before Jan CA row, then drag Jun CA row after HI row
+      const step1Order = reorderWorkDayOverrides(
+        reorderBaseEntries,
+        'r-hi-mar',
+        'r-ca-jan',
+        'before'
+      );
+      const step2Order = reorderWorkDayOverrides(step1Order, 'r-ca-jun', 'r-hi-mar', 'after');
+      const expectedIds = ['r-hi-mar', 'r-ca-jun', 'r-ca-jan', 'r-other-yr'];
+      const actualIds = step2Order.map((o) => o.id);
+      if (
+        JSON.stringify(actualIds) !== JSON.stringify(expectedIds) ||
+        reorderBaseEntries[0].id !== 'r-ca-jan'
+      ) {
+        push(
+          'Boundary B21',
+          2026,
+          `Work-day override reorder failed or mutated source: got=${actualIds.join(',')}`
+        );
+      }
+
+      const preReorderSetup: SetupConfig = {
+        ...wdBase.setup,
+        state_workday_log: { ...emptyCfg, overrides: reorderBaseEntries },
+      };
+      const postReorderSetup: SetupConfig = {
+        ...wdBase.setup,
+        state_workday_log: { ...emptyCfg, overrides: step2Order },
+      };
+      const sumBeforeReorder = computeStateWorkDaySummaryForYear(
+        2026,
+        preReorderSetup.state_workday_log,
+        preReorderSetup
+      );
+      const sumAfterReorder = computeStateWorkDaySummaryForYear(
+        2026,
+        postReorderSetup.state_workday_log,
+        postReorderSetup
+      );
+      const compBeforeReorder = calculateSixYearPlan(preReorderSetup, wdBase.years);
+      const compAfterReorder = calculateSixYearPlan(postReorderSetup, wdBase.years);
+
+      // Verify identical day counts per spouse & zero tax/apportionment math drift
+      const spouseCountsMatch = sumBeforeReorder.spouses.every((sp, i) => {
+        const after = sumAfterReorder.spouses[i];
+        return (
+          sp.netDefaultStateDays === after.netDefaultStateDays &&
+          sp.overriddenEligibleDays === after.overriddenEligibleDays &&
+          JSON.stringify(sp.locationBreakdown) === JSON.stringify(after.locationBreakdown)
+        );
+      });
+      // Verify entriesForYear preserves exact custom order ['r-hi-mar', 'r-ca-jun', 'r-ca-jan']
+      const summaryEntryIds = sumAfterReorder.entriesForYear.map((ev) => ev.entry.id);
+      const normalizedReordered = normalizePlannerState({
+        ...wdBase,
+        setup: postReorderSetup,
+      });
+      const deidReordered = deidentifyProfileForExport({
+        ...piiProfile,
+        state: normalizedReordered,
+      });
+      const exportedOrderIds = (deidReordered.state.setup.state_workday_log?.overrides ?? []).map(
+        (o) => o.id
+      );
+
+      // Verify CPA Print Package HTML & CSV reflect exact custom row order cleanly (no drag handles)
+      const reorderedPnl = calculatePnlBalanceSheet(
+        wdPnlState,
+        compAfterReorder[0],
+        compAfterReorder[1],
+        postReorderSetup
+      );
+      const reorderedMeta = buildCpaPackageMetadata(
+        postReorderSetup,
+        wdPnlState,
+        reorderedPnl,
+        wdEntityName,
+        wdEntityEin
+      );
+      const reorderedHtml = buildStandalonePrintHtml({
+        setup: postReorderSetup,
+        pnlState: wdPnlState,
+        computed: reorderedPnl,
+        computedYears: compAfterReorder,
+        entityName: wdEntityName,
+        entityEin: wdEntityEin,
+        primaryName: postReorderSetup.primary_name || 'Taxpayer A',
+        spouseName: postReorderSetup.spouse_name || 'Spouse B',
+        generatedOn: '2026-06-01',
+        meta: reorderedMeta,
+        basisRows: {
+          billBeg: 0,
+          debraBeg: 0,
+          posInc: 0,
+          billInc: 0,
+          debraInc: 0,
+          ordLoss: 0,
+          billLoss: 0,
+          debraLoss: 0,
+          posInt: 0,
+          billInt: 0,
+          debraInt: 0,
+          billCap: 0,
+          debraCap: 0,
+          billDraws: 0,
+          debraDraws: 0,
+          billNonded: 0,
+          debraNonded: 0,
+        },
+        acknowledgedGuardrails: [],
+        activeGuardrailCount: 0,
+      });
+      const reorderedCsv = buildCpaProjectionCsv(
+        postReorderSetup,
+        wdPnlState,
+        reorderedPnl,
+        wdEntityName,
+        wdEntityEin,
+        undefined,
+        compAfterReorder
+      );
+      const htmlIdxHi = reorderedHtml.indexOf('Mar HI Retreat');
+      const htmlIdxJun = reorderedHtml.indexOf('Jun CA Board');
+      const htmlIdxJan = reorderedHtml.indexOf('Jan CA Onsite');
+      const csvIdxHi = reorderedCsv.indexOf('Mar HI Retreat');
+      const csvIdxJun = reorderedCsv.indexOf('Jun CA Board');
+      const csvIdxJan = reorderedCsv.indexOf('Jan CA Onsite');
+
+      if (
+        !spouseCountsMatch ||
+        JSON.stringify(compBeforeReorder) !== JSON.stringify(compAfterReorder) ||
+        JSON.stringify(summaryEntryIds) !== JSON.stringify(['r-hi-mar', 'r-ca-jun', 'r-ca-jan']) ||
+        JSON.stringify(exportedOrderIds) !== JSON.stringify(expectedIds) ||
+        !(htmlIdxHi > 0 && htmlIdxHi < htmlIdxJun && htmlIdxJun < htmlIdxJan) ||
+        !(csvIdxHi > 0 && csvIdxHi < csvIdxJun && csvIdxJun < csvIdxJan) ||
+        reorderedHtml.includes('draggable=')
+      ) {
+        push(
+          'Boundary B21',
+          2026,
+          `Reordered work-day persistence/invariance/export check failed: counts=${spouseCountsMatch}, summaryIds=${summaryEntryIds.join(',')}, exportIds=${exportedOrderIds.join(',')}`
+        );
+      }
+    }
+  );
+
+  // B22: Non-Destructive General Ledger Import (Actuals-Only Refresh, Per-Row & Batch Accept, Selective Horizon Push, Isolation & CPA Package)
+  const b22BaseState = createInitialBaselineState();
+  runCase(
+    'B22',
+    'Non-Destructive General Ledger Import (Actuals-Only Refresh, Per-Row & Batch Accept, Selective Horizon Push, Profile Isolation & CPA Package)',
+    b22BaseState,
+    (comp, push) => {
+      const y25 = comp[0];
+      const y26 = comp[1];
+
+      // 1. Build initial baseline GL (as of 2026-03-31)
+      const initialTxns: import('../types/tax').CadenceTransactionRow[] = [
+        {
+          id: 'b22-ca-1',
+          date: '2026-01-15',
+          transaction_type: 'Invoice',
+          num: '1001',
+          vendor: 'Client Alpha CA',
+          account: 'California Service Revenue',
+          gl_section: 'California Service Revenue',
+          split_account: 'Checking',
+          memo: 'Jan retainer',
+          amount: 12000,
+        },
+        {
+          id: 'b22-ca-2',
+          date: '2026-02-15',
+          transaction_type: 'Invoice',
+          num: '1002',
+          vendor: 'Client Alpha CA',
+          account: 'California Service Revenue',
+          gl_section: 'California Service Revenue',
+          split_account: 'Checking',
+          memo: 'Feb retainer',
+          amount: 12000,
+        },
+        {
+          id: 'b22-ca-3',
+          date: '2026-03-15',
+          transaction_type: 'Invoice',
+          num: '1003',
+          vendor: 'Client Alpha CA',
+          account: 'California Service Revenue',
+          gl_section: 'California Service Revenue',
+          split_account: 'Checking',
+          memo: 'Mar retainer',
+          amount: 12000,
+        },
+        {
+          id: 'b22-az-1',
+          date: '2026-01-20',
+          transaction_type: 'Invoice',
+          num: '1004',
+          vendor: 'Client Beta AZ',
+          account: 'Arizona Service Revenue',
+          gl_section: 'Arizona Service Revenue',
+          split_account: 'Checking',
+          memo: 'Jan billing',
+          amount: 8000,
+        },
+        {
+          id: 'b22-az-2',
+          date: '2026-02-20',
+          transaction_type: 'Invoice',
+          num: '1005',
+          vendor: 'Client Beta AZ',
+          account: 'Arizona Service Revenue',
+          gl_section: 'Arizona Service Revenue',
+          split_account: 'Checking',
+          memo: 'Feb billing',
+          amount: 8000,
+        },
+        {
+          id: 'b22-prof-1',
+          date: '2026-02-05',
+          transaction_type: 'Expense',
+          num: '2001',
+          vendor: 'CPA Advisory Group',
+          account: 'Professional Fees',
+          gl_section: 'Professional Fees',
+          split_account: 'Checking',
+          memo: 'Q1 accounting',
+          amount: 1500,
+        },
+        {
+          id: 'b22-rent-1',
+          date: '2026-01-01',
+          transaction_type: 'Expense',
+          num: '2002',
+          vendor: 'Office Park LLC',
+          account: 'Rent & Lease',
+          gl_section: 'Rent & Lease',
+          split_account: 'Checking',
+          memo: 'Jan rent',
+          amount: 2000,
+        },
+        {
+          id: 'b22-rent-2',
+          date: '2026-02-01',
+          transaction_type: 'Expense',
+          num: '2003',
+          vendor: 'Office Park LLC',
+          account: 'Rent & Lease',
+          gl_section: 'Rent & Lease',
+          split_account: 'Checking',
+          memo: 'Feb rent',
+          amount: 2000,
+        },
+        {
+          id: 'b22-ins-1',
+          date: '2026-01-10',
+          transaction_type: 'Expense',
+          num: '2004',
+          vendor: 'Business Insurance Co',
+          account: 'Business Insurance',
+          gl_section: 'Business Insurance',
+          split_account: 'Checking',
+          memo: 'Annual policy',
+          amount: 3200,
+        },
+        {
+          id: 'b22-draw-1',
+          date: '2026-02-28',
+          transaction_type: 'Check',
+          num: '3001',
+          vendor: 'Shareholder Draw',
+          account: 'Member Draws',
+          gl_section: 'Member Draws',
+          split_account: 'Checking',
+          memo: 'Q1 draw',
+          amount: 10000,
+        },
+        {
+          id: 'b22-cap-1',
+          date: '2026-01-08',
+          transaction_type: 'Deposit',
+          num: '4001',
+          vendor: 'Shareholder Contribution',
+          account: 'Member Capital Contributions',
+          gl_section: 'Member Capital Contributions',
+          split_account: 'Checking',
+          memo: 'Jan contribution',
+          amount: 5000,
+        },
+      ];
+
+      const priorCadenceBase = buildStateFromImportedTransactions(
+        initialTxns,
+        'Q1_2026_GL.csv',
+        '2026-03-31',
+        2026,
+        b22BaseState.cadence_forecaster?.balance_sheet,
+        'general_ledger',
+        undefined,
+        undefined,
+        [],
+        'stream',
+        b22BaseState.setup
+      );
+      const priorCadence: import('../types/tax').CadenceForecasterState = {
+        ...priorCadenceBase,
+        balance_sheet: {
+          ...priorCadenceBase.balance_sheet,
+          member_draws_remaining: 30000,
+          capital_contributions_remaining: 5000,
+        },
+      };
+      const priorForecast = computeCadenceForecast(priorCadence, y25, y26, b22BaseState.setup);
+
+      // 2. Import refreshed GL (as of 2026-04-30):
+      //    - CHANGED actuals: ca_revenue (+$22,000), professional_fees (+$4,500), member_draws (+$15,000), capital_contributions (+$7,500)
+      //    - UNCHANGED actuals: az_revenue ($16,000), rents ($4,000), insurance ($3,200)
+      const refreshedTxns: import('../types/tax').CadenceTransactionRow[] = [
+        ...initialTxns,
+        {
+          id: 'b22-ca-4',
+          date: '2026-04-15',
+          transaction_type: 'Invoice',
+          num: '1006',
+          vendor: 'Client Alpha CA',
+          account: 'California Service Revenue',
+          gl_section: 'California Service Revenue',
+          split_account: 'Checking',
+          memo: 'Apr retainer + bonus',
+          amount: 22000,
+        },
+        {
+          id: 'b22-prof-2',
+          date: '2026-04-12',
+          transaction_type: 'Expense',
+          num: '2005',
+          vendor: 'CPA Advisory Group',
+          account: 'Professional Fees',
+          gl_section: 'Professional Fees',
+          split_account: 'Checking',
+          memo: 'Apr tax engagement',
+          amount: 4500,
+        },
+        {
+          id: 'b22-draw-2',
+          date: '2026-04-20',
+          transaction_type: 'Check',
+          num: '3002',
+          vendor: 'Shareholder Draw',
+          account: 'Member Draws',
+          gl_section: 'Member Draws',
+          split_account: 'Checking',
+          memo: 'Apr draw',
+          amount: 15000,
+        },
+        {
+          id: 'b22-cap-2',
+          date: '2026-04-22',
+          transaction_type: 'Deposit',
+          num: '4002',
+          vendor: 'Shareholder Contribution',
+          account: 'Member Capital Contributions',
+          gl_section: 'Member Capital Contributions',
+          split_account: 'Checking',
+          memo: 'Apr contribution',
+          amount: 7500,
+        },
+      ];
+
+      const importRes = buildNonDestructiveGlImportState(
+        priorCadence,
+        refreshedTxns,
+        'Bill_2026_Apr_GL_john@example.com.csv',
+        '2026-04-30',
+        2026,
+        'general_ledger',
+        y25,
+        y26,
+        b22BaseState.setup
+      );
+      const afterImportState = importRes.nextState;
+      const afterImportForecast = computeCadenceForecast(
+        afterImportState,
+        y25,
+        y26,
+        b22BaseState.setup
+      );
+
+      // 2a. Verify YTD actuals refreshed on changed lines
+      if (
+        Math.abs(afterImportForecast.pnlComputed.lines.ca_revenue.ytd - 58000) > 0.01 ||
+        Math.abs(afterImportForecast.pnlComputed.lines.professional_fees.ytd - 6000) > 0.01 ||
+        Math.abs(afterImportState.balance_sheet.member_draws_ytd - 25000) > 0.01 ||
+        Math.abs(afterImportState.balance_sheet.capital_contributions_ytd - 12500) > 0.01
+      ) {
+        push(
+          'Boundary B22',
+          2026,
+          `GL import did not refresh YTD actuals: ca=${afterImportForecast.pnlComputed.lines.ca_revenue.ytd}, prof=${afterImportForecast.pnlComputed.lines.professional_fees.ytd}, draws=${afterImportState.balance_sheet.member_draws_ytd}, cap=${afterImportState.balance_sheet.capital_contributions_ytd}`
+        );
+      }
+
+      // 2b. Verify EVERY P&L line and Balance Sheet projected full-year figure is preserved exact to the cent
+      for (const lineKey of Object.keys(
+        priorForecast.pnlComputed.lines
+      ) as import('../types/tax').PnlLineId[]) {
+        const beforeProj = priorForecast.pnlComputed.lines[lineKey].projected;
+        const afterProj = afterImportForecast.pnlComputed.lines[lineKey].projected;
+        if (Math.abs(beforeProj - afterProj) > 0.01) {
+          push(
+            'Boundary B22',
+            2026,
+            `GL import altered projection for ${lineKey} without acceptance: before=${beforeProj}, after=${afterProj}`
+          );
+        }
+      }
+      if (
+        Math.abs(
+          priorForecast.pnlComputed.projectedDrawsTotal -
+            afterImportForecast.pnlComputed.projectedDrawsTotal
+        ) > 0.01 ||
+        Math.abs(
+          priorForecast.pnlComputed.projectedCapitalContributionsTotal -
+            afterImportForecast.pnlComputed.projectedCapitalContributionsTotal
+        ) > 0.01
+      ) {
+        push(
+          'Boundary B22',
+          2026,
+          `GL import altered Balance Sheet projections without acceptance: draws ${priorForecast.pnlComputed.projectedDrawsTotal}->${afterImportForecast.pnlComputed.projectedDrawsTotal}, cap ${priorForecast.pnlComputed.projectedCapitalContributionsTotal}->${afterImportForecast.pnlComputed.projectedCapitalContributionsTotal}`
+        );
+      }
+
+      // 2c. Verify ONLY changed lines have proposals, while unchanged lines stay quiet
+      const review = afterImportState.gl_import_review;
+      const proposalKeys = Object.keys(review?.proposals ?? {});
+      if (
+        !review ||
+        !review.proposals.ca_revenue ||
+        !review.proposals.professional_fees ||
+        !review.proposals.member_draws ||
+        !review.proposals.capital_contributions
+      ) {
+        push(
+          'Boundary B22',
+          2026,
+          `Missing expected GL proposals for changed lines: found=[${proposalKeys.join(',')}]`
+        );
+      }
+      if (
+        review?.proposals.az_revenue ||
+        review?.proposals.rents ||
+        review?.proposals.insurance
+      ) {
+        push(
+          'Boundary B22',
+          2026,
+          `Unchanged lines were erroneously flagged in GL proposals: found=[${proposalKeys.join(',')}]`
+        );
+      }
+
+      // 3. Single-row Accept New Projection updates ONLY that line without resetting other lines; Keep reverts exact
+      const caProp = review?.proposals.ca_revenue;
+      const profProp = review?.proposals.professional_fees;
+      const acceptedCaState = applyGlImportProposalDecision(
+        afterImportState,
+        'ca_revenue',
+        'accepted'
+      );
+      const acceptedCaForecast = computeCadenceForecast(
+        acceptedCaState,
+        y25,
+        y26,
+        b22BaseState.setup
+      );
+      if (
+        !caProp ||
+        Math.abs(
+          acceptedCaForecast.pnlComputed.lines.ca_revenue.projected - caProp.suggested_projected
+        ) > 0.01 ||
+        Math.abs(
+          acceptedCaForecast.pnlComputed.lines.professional_fees.projected -
+            priorForecast.pnlComputed.lines.professional_fees.projected
+        ) > 0.01 ||
+        Math.abs(
+          acceptedCaForecast.pnlComputed.lines.az_revenue.projected -
+            priorForecast.pnlComputed.lines.az_revenue.projected
+        ) > 0.01 ||
+        Math.abs(
+          acceptedCaForecast.pnlComputed.projectedDrawsTotal -
+            priorForecast.pnlComputed.projectedDrawsTotal
+        ) > 0.01 ||
+        acceptedCaState.gl_import_review?.proposals.ca_revenue?.status !== 'accepted' ||
+        acceptedCaState.gl_import_review?.proposals.professional_fees?.status !== 'pending'
+      ) {
+        push(
+          'Boundary B22',
+          2026,
+          `Single-row Accept New Projection on ca_revenue failed isolation or math check`
+        );
+      }
+
+      // Revert ca_revenue back to Keep Current
+      const keptCaState = applyGlImportProposalDecision(acceptedCaState, 'ca_revenue', 'kept');
+      const keptCaForecast = computeCadenceForecast(keptCaState, y25, y26, b22BaseState.setup);
+      if (
+        !caProp ||
+        Math.abs(keptCaForecast.pnlComputed.lines.ca_revenue.projected - caProp.prior_projected) >
+          0.01 ||
+        keptCaState.gl_import_review?.proposals.ca_revenue?.status !== 'kept'
+      ) {
+        push(
+          'Boundary B22',
+          2026,
+          `Reverting ca_revenue to Keep Current did not restore exact prior projection (${caProp?.prior_projected} vs ${keptCaForecast.pnlComputed.lines.ca_revenue.projected})`
+        );
+      }
+
+      // Manual edit resolution transitions pending proposal to 'kept' without touching others
+      const manuallyEditedDraws = resolveGlImportProposalOnManualEdit(
+        acceptedCaState,
+        'member_draws'
+      );
+      if (
+        manuallyEditedDraws.gl_import_review?.proposals.member_draws?.status !== 'kept' ||
+        manuallyEditedDraws.gl_import_review?.proposals.ca_revenue?.status !== 'accepted' ||
+        manuallyEditedDraws.gl_import_review?.proposals.professional_fees?.status !== 'pending'
+      ) {
+        push(
+          'Boundary B22',
+          2026,
+          `resolveGlImportProposalOnManualEdit did not isolate status transition to member_draws`
+        );
+      }
+
+      // 4. Batch Accept All Changed & Batch Keep Current respect already-decided lines
+      const batchAcceptedState = applyBatchGlImportDecision(manuallyEditedDraws, 'accepted');
+      const batchAcceptedForecast = computeCadenceForecast(
+        batchAcceptedState,
+        y25,
+        y26,
+        b22BaseState.setup
+      );
+      if (
+        !profProp ||
+        batchAcceptedState.gl_import_review?.proposals.professional_fees?.status !== 'accepted' ||
+        batchAcceptedState.gl_import_review?.proposals.capital_contributions?.status !==
+          'accepted' ||
+        batchAcceptedState.gl_import_review?.proposals.member_draws?.status !== 'kept' ||
+        Math.abs(
+          batchAcceptedForecast.pnlComputed.lines.professional_fees.projected -
+            profProp.suggested_projected
+        ) > 0.01 ||
+        Math.abs(
+          batchAcceptedForecast.pnlComputed.lines.az_revenue.projected -
+            priorForecast.pnlComputed.lines.az_revenue.projected
+        ) > 0.01
+      ) {
+        push(
+          'Boundary B22',
+          2026,
+          `Batch Accept All Changed failed to preserve already-kept/unchanged lines or update pending lines`
+        );
+      }
+
+      const batchKeptState = applyBatchGlImportDecision(afterImportState, 'kept');
+      const batchKeptForecast = computeCadenceForecast(
+        batchKeptState,
+        y25,
+        y26,
+        b22BaseState.setup
+      );
+      if (
+        batchKeptState.gl_import_review?.proposals.ca_revenue?.status !== 'kept' ||
+        batchKeptState.gl_import_review?.proposals.professional_fees?.status !== 'kept' ||
+        Math.abs(
+          batchKeptForecast.pnlComputed.lines.ca_revenue.projected -
+            priorForecast.pnlComputed.lines.ca_revenue.projected
+        ) > 0.01
+      ) {
+        push('Boundary B22', 2026, `Batch Keep Current did not keep all pending proposals cleanly`);
+      }
+
+      // 5. Selective Push to Seven-Year Horizon updates ONLY accepted line(s) without resetting unrelated lines or other years
+      const horizonBefore = b22BaseState.years;
+      const yr26Before = horizonBefore.find((y) => y.tax_year === 2026)!;
+      const pushCaRes = applySelectedGlLinesToHorizonPlan(
+        b22BaseState.setup,
+        horizonBefore,
+        ['ca_revenue'],
+        acceptedCaForecast.synthesizedPnlState,
+        acceptedCaForecast.pnlComputed,
+        acceptedCaState.gl_import_review?.proposals
+      );
+      const yr26AfterCa = pushCaRes.nextYears.find((y) => y.tax_year === 2026)!;
+      const expectedCaRounded = Math.round(acceptedCaForecast.pnlComputed.lines.ca_revenue.projected);
+      const otherYearsIdentical = pushCaRes.nextYears
+        .filter((y) => y.tax_year !== 2026)
+        .every((y) => {
+          const orig = horizonBefore.find((o) => o.tax_year === y.tax_year);
+          return JSON.stringify(y) === JSON.stringify(orig);
+        });
+      if (
+        yr26AfterCa.scorp_1120s.ca_revenue !== expectedCaRounded ||
+        yr26AfterCa.scorp_1120s.az_revenue !== yr26Before.scorp_1120s.az_revenue ||
+        yr26AfterCa.scorp_1120s.gross_receipts_revenue !==
+          expectedCaRounded + yr26Before.scorp_1120s.az_revenue ||
+        yr26AfterCa.scorp_1120s.operating_expenses !== yr26Before.scorp_1120s.operating_expenses ||
+        yr26AfterCa.scorp_1120s.officer_w2_wages !== yr26Before.scorp_1120s.officer_w2_wages ||
+        yr26AfterCa.scorp_1120s.scorp_distributions_total !== yr26Before.scorp_1120s.scorp_distributions_total ||
+        !otherYearsIdentical
+      ) {
+        push(
+          'Boundary B22',
+          2026,
+          `Selective Horizon push of ca_revenue altered unrelated 2026 lines or other tax years`
+        );
+      }
+
+      // Selective push of professional_fees OpEx delta + capital_contributions
+      const pushProfCapRes = applySelectedGlLinesToHorizonPlan(
+        pushCaRes.nextSetup,
+        pushCaRes.nextYears,
+        ['professional_fees', 'capital_contributions'],
+        batchAcceptedForecast.synthesizedPnlState,
+        batchAcceptedForecast.pnlComputed,
+        batchAcceptedState.gl_import_review?.proposals
+      );
+      const yr26AfterProfCap = pushProfCapRes.nextYears.find((y) => y.tax_year === 2026)!;
+      const expectedOpex = Math.round(
+        Math.max(
+          0,
+          yr26AfterCa.scorp_1120s.operating_expenses +
+            (batchAcceptedState.gl_import_review?.proposals.professional_fees?.projection_delta ??
+              0)
+        )
+      );
+      const expectedCap = Math.round(
+        Math.max(0, batchAcceptedForecast.pnlComputed.projectedCapitalContributionsTotal)
+      );
+      if (
+        yr26AfterProfCap.scorp_1120s.operating_expenses !== expectedOpex ||
+        yr26AfterProfCap.scorp_1120s.capital_contributions !== expectedCap ||
+        yr26AfterProfCap.scorp_1120s.ca_revenue !== expectedCaRounded ||
+        yr26AfterProfCap.scorp_1120s.scorp_distributions_total !==
+          yr26Before.scorp_1120s.scorp_distributions_total
+      ) {
+        push(
+          'Boundary B22',
+          2026,
+          `Selective Horizon push of professional_fees/capital_contributions failed delta precision or isolation`
+        );
+      }
+
+      // Mark pushed timestamps only on accepted keys
+      const markedPushed = markGlImportProposalsPushed(
+        batchAcceptedState,
+        ['ca_revenue', 'professional_fees', 'member_draws'],
+        '2026-04-30T15:00:00.000Z'
+      );
+      if (
+        markedPushed.gl_import_review?.proposals.ca_revenue?.pushed_to_horizon_at !==
+          '2026-04-30T15:00:00.000Z' ||
+        markedPushed.gl_import_review?.proposals.professional_fees?.pushed_to_horizon_at !==
+          '2026-04-30T15:00:00.000Z' ||
+        markedPushed.gl_import_review?.proposals.member_draws?.pushed_to_horizon_at !== undefined
+      ) {
+        push(
+          'Boundary B22',
+          2026,
+          `markGlImportProposalsPushed did not restrict pushed_to_horizon_at strictly to accepted proposals`
+        );
+      }
+
+      // 6. Profile isolation & De-Identified Export scrubbing
+      const testPersona = buildFreshTestPersonaRecord();
+      const blankUser = buildFreshBlankUserRecord();
+      const stateWithReview: PlannerState = {
+        ...b22BaseState,
+        cadence_forecaster: afterImportState,
+      };
+      const sanitizedDemo = sanitizeDemoBaselineState(
+        stateWithReview,
+        {
+          name: 'GL Isolation Check',
+          filing_status: 'married_filing_jointly',
+          primary_name: 'Alex',
+          spouse_name: 'Jordan',
+          tax_year: 2026,
+          entity_type: 'scorp_llc',
+          entity_name: 'Clean Advisory LLC',
+          entity_ein: '99-9999999',
+          template: 'sample_oss',
+          modules: {
+            has_scorp: true,
+            has_ss_medicare: false,
+            has_dbp: false,
+            multi_state_active: true,
+            has_stock_basis: true,
+          },
+        },
+        'Clean Advisory LLC',
+        '99-9999999'
+      );
+      const exportProfileRecord = {
+        ...testPersona,
+        id: 'b22-export-test',
+        name: 'Test Export Profile',
+        state: stateWithReview,
+      };
+      const exportedDeid = deidentifyProfileForExport(exportProfileRecord);
+      if (
+        testPersona.state.cadence_forecaster?.gl_import_review != null ||
+        blankUser.state.cadence_forecaster?.gl_import_review != null ||
+        sanitizedDemo.cadence_forecaster?.gl_import_review != null ||
+        exportedDeid.state.cadence_forecaster?.gl_import_review?.source_label.includes(
+          'john@example.com'
+        ) ||
+        !exportedDeid.state.cadence_forecaster?.gl_import_review?.proposals.ca_revenue
+      ) {
+        push(
+          'Boundary B22',
+          2026,
+          `Profile isolation or de-identified export PII scrubbing failed for gl_import_review`
+        );
+      }
+
+      // 7. CPA Print Package HTML & CSV stay clean (no interactive review controls leaked)
+      const b22EntityName = b22BaseState.setup.business_name || 'Operating Entity';
+      const b22EntityEin = b22BaseState.setup.business_ein || '';
+      const b22Meta = buildCpaPackageMetadata(
+        b22BaseState.setup,
+        acceptedCaForecast.synthesizedPnlState,
+        acceptedCaForecast.pnlComputed,
+        b22EntityName,
+        b22EntityEin
+      );
+      const cpaHtml = buildStandalonePrintHtml({
+        setup: b22BaseState.setup,
+        pnlState: acceptedCaForecast.synthesizedPnlState,
+        computed: acceptedCaForecast.pnlComputed,
+        computedYears: comp,
+        entityName: b22EntityName,
+        entityEin: b22EntityEin,
+        primaryName: b22BaseState.setup.primary_name || 'Taxpayer A',
+        spouseName: b22BaseState.setup.spouse_name || 'Spouse B',
+        generatedOn: '2026-04-30',
+        meta: b22Meta,
+        basisRows: {
+          billBeg: 0,
+          debraBeg: 0,
+          posInc: 0,
+          billInc: 0,
+          debraInc: 0,
+          ordLoss: 0,
+          billLoss: 0,
+          debraLoss: 0,
+          posInt: 0,
+          billInt: 0,
+          debraInt: 0,
+          billCap: 0,
+          debraCap: 0,
+          billDraws: 0,
+          debraDraws: 0,
+          billNonded: 0,
+          debraNonded: 0,
+        },
+        acknowledgedGuardrails: [],
+        activeGuardrailCount: 0,
+      });
+      const cpaCsv = buildCpaProjectionCsv(
+        b22BaseState.setup,
+        acceptedCaForecast.synthesizedPnlState,
+        acceptedCaForecast.pnlComputed,
+        b22EntityName,
+        b22EntityEin,
+        undefined,
+        comp
+      );
+      if (
+        cpaHtml.includes('Accept New Projection') ||
+        cpaHtml.includes('Accept All Changed') ||
+        cpaCsv.includes('Accept New Projection') ||
+        !cpaHtml.includes('Profit &amp; Loss') ||
+        !cpaCsv.includes('PROFIT & LOSS')
+      ) {
+        push(
+          'Boundary B22',
+          2026,
+          `CPA Print Package HTML/CSV leaked GL import review UI or broke formatting`
+        );
+      }
+    }
+  );
+
+  // B23: PDF/Print Multi-State Matrix Column Widths, Form 1040 Roth Badge Separation & Synced CA/WA Part-Year Sub-Labels
+  const b23BaseState = createInitialBaselineState();
+  runCase(
+    'B23',
+    'PDF/Print Multi-State Matrix Widths, Form 1040 Roth Badge Layout & Synced Part-Year Residency Sub-Labels',
+    b23BaseState,
+    (comp, push) => {
+      // 1. Seven-Year Multi-State Tax & Residency Matrix PDF column widths & clean currency formatting
+      const landscapeContentWidth = 792 - 28.8 * 2; // 734.4pt (US Letter landscape, 0.4in margins)
+      const msHead = [
+        [
+          { content: 'Tax Year' },
+          { content: 'Active Jurisdictions & Residency' },
+          { content: 'PTE Paid' },
+          { content: 'OSTC Claimed' },
+          { content: 'State Total Tax' },
+        ],
+      ];
+      const msColStyles = resolvePdfTableColumnStyles(
+        msHead,
+        5,
+        landscapeContentWidth,
+        'multistate-matrix'
+      );
+      const colWidths = [0, 1, 2, 3, 4].map((idx) => Number(msColStyles[idx]?.cellWidth ?? 0));
+      const totalWidth = colWidths.reduce((s, w) => s + w, 0);
+      const stateTotalTaxWidth = colWidths[4];
+      const sanitizedNeg = sanitizePdfText('−$18,452\u202f≤\u00a0$231,000 → CA');
+      if (
+        stateTotalTaxWidth < 96 ||
+        stateTotalTaxWidth < Math.floor(landscapeContentWidth * 0.15) ||
+        msColStyles[4]?.halign !== 'right' ||
+        msColStyles[4]?.fontStyle !== 'bold' ||
+        totalWidth > landscapeContentWidth + 1 ||
+        sanitizedNeg !== '-$18,452 <= $231,000 -> CA'
+      ) {
+        push(
+          'Boundary B23',
+          2026,
+          `Multi-State Matrix PDF column styles/sanitization check failed: widths=[${colWidths.join(',')}], total=${totalWidth}, sanitized="${sanitizedNeg}"`
+        );
+      }
+
+      // 2. Form 1040 Summary PDF DOM extraction: Medicare enrollment lines never overlap Roth callout badge
+      type MockEl = {
+        nodeType: number;
+        tagName: string;
+        className: string;
+        attrs: Record<string, string>;
+        childNodes: Array<Node | MockEl>;
+        children: MockEl[];
+        nextElementSibling: MockEl | null;
+        getAttribute: (name: string) => string | null;
+        matches: (sel: string) => boolean;
+        querySelector: (sel: string) => MockEl | null;
+        querySelectorAll: (sel: string) => MockEl[];
+      };
+      const mkText = (text: string): Node => ({ nodeType: 3, textContent: text } as unknown as Node);
+      const mkEl = (
+        tag: string,
+        opts: { className?: string; attrs?: Record<string, string>; children?: Array<Node | MockEl> } = {}
+      ): MockEl => {
+        const childrenNodes = opts.children ?? [];
+        const elemChildren = childrenNodes.filter(
+          (c): c is MockEl => typeof (c as MockEl).tagName === 'string'
+        );
+        for (let i = 0; i < elemChildren.length; i++) {
+          elemChildren[i].nextElementSibling = elemChildren[i + 1] ?? null;
+        }
+        const attrs = opts.attrs ?? {};
+        const matchesOne = (el: MockEl, sel: string): boolean => {
+          const s = sel.trim();
+          if (s === '*') return true;
+          const attrMatch = s.match(/^\[([a-zA-Z0-9_-]+)(?:="([^"]*)")?\]$/);
+          if (attrMatch) {
+            const val = el.attrs[attrMatch[1]];
+            return attrMatch[2] !== undefined ? val === attrMatch[2] : val !== undefined;
+          }
+          if (s.startsWith('.')) {
+            return el.className.split(/\s+/).includes(s.slice(1));
+          }
+          return el.tagName.toLowerCase() === s.toLowerCase();
+        };
+        const matchesAny = (el: MockEl, selector: string): boolean =>
+          selector.split(',').some((part) => matchesOne(el, part));
+        const collectDesc = (el: MockEl, selector: string, out: MockEl[] = []): MockEl[] => {
+          for (const ch of el.children) {
+            if (matchesAny(ch, selector)) out.push(ch);
+            collectDesc(ch, selector, out);
+          }
+          return out;
+        };
+        const node: MockEl = {
+          nodeType: 1,
+          tagName: tag.toUpperCase(),
+          className: opts.className ?? '',
+          attrs,
+          childNodes: childrenNodes,
+          children: elemChildren,
+          nextElementSibling: null,
+          getAttribute: (name: string) => (name in attrs ? attrs[name] : null),
+          matches: (sel: string) => matchesAny(node, sel),
+          querySelector: (sel: string) => collectDesc(node, sel)[0] ?? null,
+          querySelectorAll: (sel: string) => collectDesc(node, sel),
+        };
+        return node;
+      };
+
+      const form1040SummaryDom = mkEl('div', {
+        children: [
+          mkEl('h2', { children: [mkText('Deterministic Form 1040 Summary (2026)')] }),
+          mkEl('dl', {
+            children: [
+              mkEl('div', {
+                children: [
+                  mkEl('dt', { className: 'font-semibold', children: [mkText('Adjusted Gross Income (AGI)')] }),
+                  mkEl('dd', { children: [mkText('$248,500')] }),
+                ],
+              }),
+              mkEl('div', {
+                children: [
+                  mkEl('dt', { className: 'font-semibold', children: [mkText('Federal Income Tax')] }),
+                  mkEl('dd', { children: [mkText('$34,120')] }),
+                ],
+              }),
+            ],
+          }),
+          mkEl('div', {
+            attrs: { 'data-pdf-section': 'medicare-irmaa' },
+            children: [
+              mkEl('div', {
+                attrs: { 'data-pdf-medicare-title': 'true' },
+                children: [mkText('Medicare & IRMAA — 2026 Coverage Year')],
+              }),
+              mkEl('div', {
+                attrs: { 'data-pdf-medicare-lookback': 'true' },
+                children: [mkText('Tests 2024 MAGI: $195,000 vs. $218,000 · Tier 0')],
+              }),
+              mkEl('div', {
+                attrs: { 'data-pdf-medicare-surcharge': 'true' },
+                children: [mkText('$0/yr')],
+              }),
+              mkEl('div', {
+                attrs: { 'data-pdf-medicare-row': 'true' },
+                className: 'flex items-baseline justify-between',
+                children: [
+                  mkEl('span', { children: [mkText('Primary Enrolled (Base / IRMAA)')] }),
+                  mkEl('span', { children: [mkText('$2,435 / +$0')] }),
+                ],
+              }),
+              mkEl('div', {
+                attrs: { 'data-pdf-medicare-row': 'true' },
+                className: 'flex items-baseline justify-between',
+                children: [
+                  mkEl('span', { children: [mkText('Spouse Enrolled (Base / IRMAA)')] }),
+                  mkEl('span', { children: [mkText('$2,435 / +$0')] }),
+                ],
+              }),
+            ],
+          }),
+          mkEl('div', {
+            attrs: { 'data-pdf-section': 'roth-guardrail', 'data-pdf-tone': 'danger' },
+            children: [
+              mkEl('div', {
+                className: 'flex flex-wrap items-center justify-between gap-2',
+                children: [
+                  mkEl('div', {
+                    attrs: { 'data-pdf-roth-title': 'true' },
+                    children: [mkText('Roth IRA MAGI Phase-Out Guardrail (2026)')],
+                  }),
+                  mkEl('span', {
+                    attrs: { 'data-pdf-roth-badge': 'true' },
+                    className: 'inline-flex bg-red-50 border border-red-200 text-red-800',
+                    children: [mkText('Roth $0 (Out)')],
+                  }),
+                ],
+              }),
+              mkEl('div', {
+                attrs: { 'data-pdf-roth-detail': 'true' },
+                children: [mkText('MAGI $248,500 vs. $236,000–$246,000 · W-2/SE Box 1: $90,000')],
+              }),
+              mkEl('div', {
+                attrs: { 'data-pdf-roth-allowable': 'true' },
+                children: [mkText('Direct Roth IRA Disallowed ($0) | Allowable: $0 / $16,000 max')],
+              }),
+            ],
+          }),
+          // Standalone inline badge outside data-pdf-section must never be ripped out as a floating callout
+          mkEl('div', {
+            children: [
+              mkEl('span', {
+                className: 'inline-flex bg-red-50 border border-red-200 text-red-800',
+                children: [mkText('Roth $0 (Out)')],
+              }),
+            ],
+          }),
+        ],
+      });
+
+      const extracted = collectBlocksFromDom(form1040SummaryDom as unknown as HTMLElement);
+      const summaryTableIdx = extracted.findIndex(
+        (b) => b.kind === 'table' && b.tableKey === 'form1040-summary'
+      );
+      const medicareTableIdx = extracted.findIndex(
+        (b) => b.kind === 'table' && b.tableKey === 'medicare-irmaa'
+      );
+      const rothCalloutIdx = extracted.findIndex(
+        (b) => b.kind === 'callout' && b.text.includes('Roth IRA MAGI Phase-Out Guardrail')
+      );
+      const strayFloatingRothCallouts = extracted.filter(
+        (b) => b.kind === 'callout' && b.text.trim() === 'Roth $0 (Out)'
+      );
+      const medicareBlock = extracted[medicareTableIdx];
+      const medicareBodyStr =
+        medicareBlock && medicareBlock.kind === 'table' ? JSON.stringify(medicareBlock.body) : '';
+      const rothBlock = extracted[rothCalloutIdx];
+
+      if (
+        summaryTableIdx < 0 ||
+        medicareTableIdx <= summaryTableIdx ||
+        rothCalloutIdx <= medicareTableIdx ||
+        strayFloatingRothCallouts.length !== 0 ||
+        !medicareBodyStr.includes('Primary Enrolled (Base / IRMAA)') ||
+        !medicareBodyStr.includes('Spouse Enrolled (Base / IRMAA)') ||
+        !(rothBlock && rothBlock.kind === 'callout' && rothBlock.text.includes('[Roth $0 (Out)]'))
+      ) {
+        push(
+          'Boundary B23',
+          2026,
+          `Form 1040 Summary PDF block ordering/separation check failed: summaryIdx=${summaryTableIdx}, medicareIdx=${medicareTableIdx}, rothIdx=${rothCalloutIdx}, stray=${strayFloatingRothCallouts.length}`
+        );
+      }
+
+      // 3. CA/WA Part-Year residency header sub-labels synced with active start/end dates + zero tax/day-count drift + profile isolation
+      const yr26 = b23BaseState.years.find((y) => y.tax_year === 2026)!;
+      const caDefault = yr26.state_filings.find((f) => f.state_code === 'CA')!;
+      const waDefault = yr26.state_filings.find((f) => f.state_code === 'WA')!;
+      const caDefaultLabel = formatStateReturnTypeLabel(caDefault, 2026, b23BaseState.setup.has_scorp);
+      const waDefaultLabel = formatStateReturnTypeLabel(waDefault, 2026, b23BaseState.setup.has_scorp);
+
+      // Simulate user editing CA end date -> 2026-05-31 and WA start date -> 2026-06-01 (without changing ratios/apportionment)
+      const editedYears = b23BaseState.years.map((y) =>
+        y.tax_year !== 2026
+          ? y
+          : {
+              ...y,
+              state_filings: y.state_filings.map((sf) => {
+                if (sf.state_code === 'CA') {
+                  const next = { ...sf, residency_end_date: '2026-05-31' };
+                  return {
+                    ...next,
+                    state_return_type: formatStateReturnTypeLabel(
+                      next,
+                      2026,
+                      b23BaseState.setup.has_scorp
+                    ),
+                  };
+                }
+                if (sf.state_code === 'WA') {
+                  const next = { ...sf, residency_start_date: '2026-06-01' };
+                  return {
+                    ...next,
+                    state_return_type: formatStateReturnTypeLabel(
+                      next,
+                      2026,
+                      b23BaseState.setup.has_scorp
+                    ),
+                  };
+                }
+                return sf;
+              }),
+            }
+      );
+      const editedYr26 = editedYears.find((y) => y.tax_year === 2026)!;
+      const caEdited = editedYr26.state_filings.find((f) => f.state_code === 'CA')!;
+      const waEdited = editedYr26.state_filings.find((f) => f.state_code === 'WA')!;
+      const resEdited2026 = resolveResidencyForYear(editedYears, 2026, b23BaseState.setup.home_state);
+      const compAfterDateLabelEdit = calculateSixYearPlan(b23BaseState.setup, editedYears);
+      const midYearWindow = formatPartYearDateWindow('2026-02-01', '2026-05-31', 2026);
+
+      // Verify profile isolation: Website Sample & Blank User unaffected
+      const sampleRec = buildFreshTestPersonaRecord();
+      const blankRec = buildFreshBlankUserRecord();
+      const sampleYr29 = sampleRec.state.years.find((y) => y.tax_year === 2029)!;
+      const sampleCa29 = sampleYr29.state_filings.find((f) => f.state_code === 'CA')!;
+      const sampleAz29 = sampleYr29.state_filings.find((f) => f.state_code === 'AZ')!;
+
+      if (
+        caDefaultLabel !== 'CA Form 540NR (Part-Year thru Jun 19) + CA 100S' ||
+        waDefaultLabel !== 'WA Part-Year Resident (from Jun 20 · 0% Personal Tax)' ||
+        caEdited.state_return_type !== 'CA Form 540NR (Part-Year thru May 31) + CA 100S' ||
+        waEdited.state_return_type !== 'WA Part-Year Resident (from Jun 1 · 0% Personal Tax)' ||
+        resEdited2026.label !== 'CA → WA (Jun 1)' ||
+        midYearWindow !== 'Feb 1–May 31' ||
+        formatStateReturnTypeLabel(sampleCa29, 2029, true) !==
+          'CA Form 540NR (Part-Year thru Jun 30) + CA 100S' ||
+        formatStateReturnTypeLabel(sampleAz29, 2029, true) !==
+          'AZ Form 140PY (Part-Year from Jul 1) + AZ 120S' ||
+        blankRec.state.years[1].state_filings.some((f) => f.residency_status === 'part_year_resident') ||
+        compAfterDateLabelEdit[1].total_state_tax !== comp[1].total_state_tax ||
+        compAfterDateLabelEdit[1].total_all_in_tax !== comp[1].total_all_in_tax
+      ) {
+        push(
+          'Boundary B23',
+          2026,
+          `Part-year residency header label sync/isolation/invariance check failed: caDefault="${caDefaultLabel}", waDefault="${waDefaultLabel}", caEdited="${caEdited.state_return_type}", waEdited="${waEdited.state_return_type}", res2026="${resEdited2026.label}"`
+        );
+      }
+    }
+  );
+
+  // B24: Non-Blocking Pre-FRA (<67) Social Security Suspension Warning, Zero Calculation Drift & Profile Isolation
+  const b24Base = normalizePlannerState(createInitialBaselineState());
+  runCase(
+    'B24',
+    'Non-Blocking Pre-FRA (<67) Social Security Suspension Warning & Profile Isolation',
+    b24Base,
+    (comp, push) => {
+      const ssBillRow = MASTER_SCHEDULE_CATALOG.find((r) => r.id === 'ss_bill');
+      const ssDebraRow = MASTER_SCHEDULE_CATALOG.find((r) => r.id === 'ss_debra');
+      if (!ssBillRow || !ssDebraRow) {
+        push('Boundary B24', 2026, 'Missing ss_bill or ss_debra rows in MASTER_SCHEDULE_CATALOG');
+        return;
+      }
+
+      // 1. Default My Profile (1960 DOB): 2026 is age 66 ('on'), 2027-2029 are ages 67-69 ('suspended') -> zero pre-FRA warnings
+      const defaultPrimaryProfileWarn = evaluatePreFraSsSuspensionForProfile(
+        b24Base.setup.primary_profile,
+        2025
+      );
+      const defaultSpouseProfileWarn = evaluatePreFraSsSuspensionForProfile(
+        b24Base.setup.spouse_profile,
+        2025
+      );
+      const defaultBill2026Cell = ssBillRow.computeCell(comp[1], 1, comp, b24Base.setup);
+      const defaultBill2027Cell = ssBillRow.computeCell(comp[2], 2, comp, b24Base.setup);
+      const defaultDebra2026Cell = ssDebraRow.computeCell(comp[1], 1, comp, b24Base.setup);
+
+      if (
+        defaultPrimaryProfileWarn.showWarning ||
+        defaultSpouseProfileWarn.showWarning ||
+        defaultBill2026Cell.secondaryBadge ||
+        defaultBill2027Cell.secondaryBadge ||
+        defaultDebra2026Cell.secondaryBadge
+      ) {
+        push(
+          'Boundary B24',
+          2026,
+          'Default My Profile should NOT show pre-FRA suspension warning when suspension begins at age 67+'
+        );
+      }
+
+      // 2. Model pre-FRA suspension on 2026 (age 66 < 67) for Primary & Spouse without altering calculation logic
+      const preFraState: PlannerState = JSON.parse(JSON.stringify(b24Base));
+      preFraState.years[1].form_1040.ss_bill_mode = 'suspended';
+      preFraState.years[1].form_1040.ss_debra_mode = 'suspended';
+      if (preFraState.setup.primary_profile) {
+        preFraState.setup.primary_profile.social_security.suspend_fra_to_70 = true;
+        preFraState.setup.primary_profile.social_security.suspend_start_year = 2026;
+      }
+      if (preFraState.setup.spouse_profile) {
+        preFraState.setup.spouse_profile.social_security.suspend_fra_to_70 = true;
+        preFraState.setup.spouse_profile.social_security.suspend_start_year = 2026;
+      }
+      const preFraComp = calculateSixYearPlan(preFraState.setup, preFraState.years);
+
+      const preFraBillProfileWarn = evaluatePreFraSsSuspensionForProfile(
+        preFraState.setup.primary_profile,
+        2025
+      );
+      const preFraBill2026Cell = ssBillRow.computeCell(
+        preFraComp[1],
+        1,
+        preFraComp,
+        preFraState.setup
+      );
+      const preFraDebra2026Cell = ssDebraRow.computeCell(
+        preFraComp[1],
+        1,
+        preFraComp,
+        preFraState.setup
+      );
+      const preFraBill2027Cell = ssBillRow.computeCell(
+        preFraComp[2],
+        2,
+        preFraComp,
+        preFraState.setup
+      );
+
+      if (
+        !preFraBillProfileWarn.showWarning ||
+        preFraBillProfileWarn.ageAtSuspension !== 66 ||
+        preFraBill2026Cell.secondaryBadge?.text !== PRE_FRA_SS_SUSPENSION_BADGE ||
+        preFraBill2026Cell.secondaryBadge?.tone !== 'warning' ||
+        !preFraBill2026Cell.secondaryBadge?.tooltip?.includes('Full Retirement Age (age 67)') ||
+        !preFraBill2026Cell.secondaryBadge?.tooltip?.includes('12 months') ||
+        !preFraBill2026Cell.secondaryBadge?.tooltip?.includes('repayment') ||
+        preFraDebra2026Cell.secondaryBadge?.text !== PRE_FRA_SS_SUSPENSION_BADGE ||
+        preFraBill2027Cell.secondaryBadge !== undefined
+      ) {
+        push(
+          'Boundary B24',
+          2026,
+          `Pre-FRA (<67) suspension warning check failed: profileWarn=${preFraBillProfileWarn.showWarning}, age=${preFraBillProfileWarn.ageAtSuspension}, bill2026=${preFraBill2026Cell.secondaryBadge?.text}, bill2027=${preFraBill2027Cell.secondaryBadge?.text}`
+        );
+      }
+
+      // 3. Broader user check: younger user (DOB 1963 -> age 63 in 2026) toggling suspension vs FRA at age 67 (2030)
+      const youngerProfile = createDefaultPersonProfile('1963-04-15');
+      youngerProfile.social_security.receiving = true;
+      youngerProfile.social_security.monthly_benefit = 2400;
+      youngerProfile.social_security.suspend_fra_to_70 = true;
+      youngerProfile.social_security.suspend_start_year = 2026;
+      const youngerPreFraProfile = evaluatePreFraSsSuspensionForProfile(youngerProfile, 2025);
+      const youngerAge63Year = evaluatePreFraSsSuspensionForYear(youngerProfile, 2026, true);
+      const youngerAge67Year = evaluatePreFraSsSuspensionForYear(youngerProfile, 2030, true);
+      const youngerNotSusp = evaluatePreFraSsSuspensionForYear(youngerProfile, 2026, false);
+
+      if (
+        !youngerPreFraProfile.showWarning ||
+        youngerPreFraProfile.ageAtSuspension !== 63 ||
+        !youngerAge63Year.showWarning ||
+        youngerAge67Year.showWarning ||
+        youngerNotSusp.showWarning
+      ) {
+        push(
+          'Boundary B24',
+          2026,
+          `Younger cohort pre-FRA check failed: profile=${youngerPreFraProfile.showWarning}, yr63=${youngerAge63Year.showWarning}, yr67=${youngerAge67Year.showWarning}, notSusp=${youngerNotSusp.showWarning}`
+        );
+      }
+
+      // 4. Profile isolation (My Profile, Test Persona / Website Sample, Blank User) + clean PDF ASCII sanitization
+      const sampleRec = buildFreshTestPersonaRecord();
+      const blankRec = buildFreshBlankUserRecord();
+      const sampleComp = calculateSixYearPlan(sampleRec.state.setup, sampleRec.state.years);
+      const blankComp = calculateSixYearPlan(blankRec.state.setup, blankRec.state.years);
+      const sampleAnyPreFra = sampleComp.some(
+        (cy, i) =>
+          Boolean(ssBillRow.computeCell(cy, i, sampleComp, sampleRec.state.setup).secondaryBadge) ||
+          Boolean(ssDebraRow.computeCell(cy, i, sampleComp, sampleRec.state.setup).secondaryBadge)
+      );
+      const blankAnyPreFra = blankComp.some(
+        (cy, i) =>
+          Boolean(ssBillRow.computeCell(cy, i, blankComp, blankRec.state.setup).secondaryBadge) ||
+          Boolean(ssDebraRow.computeCell(cy, i, blankComp, blankRec.state.setup).secondaryBadge)
+      );
+      const cleanBadgePdf = sanitizePdfText(PRE_FRA_SS_SUSPENSION_BADGE);
+      const cleanNotePdf = sanitizePdfText(PRE_FRA_SS_SUSPENSION_NOTE);
+      const cleanHintPdf = sanitizePdfText(PRE_FRA_SS_SUSPENSION_BUTTON_HINT);
+
+      if (
+        sampleAnyPreFra ||
+        blankAnyPreFra ||
+        evaluatePreFraSsSuspensionForProfile(sampleRec.state.setup.primary_profile, 2025)
+          .showWarning ||
+        evaluatePreFraSsSuspensionForProfile(blankRec.state.setup.primary_profile, 2025)
+          .showWarning ||
+        cleanBadgePdf !== PRE_FRA_SS_SUSPENSION_BADGE ||
+        !/^[\x20-\x7E]+$/.test(cleanNotePdf) ||
+        !/^[\x20-\x7E]+$/.test(cleanHintPdf)
+      ) {
+        push(
+          'Boundary B24',
+          2026,
+          `Profile isolation or PDF ASCII check failed: sampleAnyPreFra=${sampleAnyPreFra}, blankAnyPreFra=${blankAnyPreFra}, cleanBadge="${cleanBadgePdf}"`
+        );
+      }
+    }
+  );
+
   return count;
 }
 
@@ -4998,7 +6733,9 @@ if (isDirectCliRun) {
       }
       process.exit(1);
     } else {
-      console.log('ALL 195/195 CASES + SHADOW RETURN EXCEL AUDIT CHECKS PASSED WITH ZERO FAILURES.');
+      console.log(
+        `ALL ${report.passedCases}/${report.totalCases} CASES + SHADOW RETURN EXCEL AUDIT CHECKS PASSED WITH ZERO FAILURES.`
+      );
       process.exit(0);
     }
   })();

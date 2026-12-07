@@ -36,6 +36,11 @@ import {
 import { getSetupStates } from '../utils/setupHelpers';
 import { formatCurrency, formatCurrencyExact } from '../utils/format';
 import { resolveOverlayDisplayIdentity } from '../utils/exportImport';
+import {
+  computeStateWorkDaySummaryForYear,
+  formatWorkDayOverrideRulesSummary,
+  shouldShowWorkDaySummaryInCpaPackage,
+} from '../engine/stateWorkDays';
 
 function round2(n: number): number {
   return Math.round(n * 100) / 100;
@@ -367,10 +372,22 @@ export function buildStandalonePrintHtml({
   );
   const filingForms =
     computedYears && computedYears.length > 0 ? buildFilingFormsMap(setup, computedYears) : [];
+  const workDaySummary = shouldShowWorkDaySummaryInCpaPackage(setup)
+    ? computeStateWorkDaySummaryForYear(
+        pnlState.projection_year,
+        setup.state_workday_log,
+        setup,
+        {
+          primaryName: effectivePrimaryName,
+          spouseName: effectiveSpouseName,
+        }
+      )
+    : null;
   let nextSectionNum = setup.has_stock_basis !== false ? 4 : 3;
   const horizonSectionNum = horizonSummary ? nextSectionNum++ : 0;
   const goalsSectionNum = reconciledActiveGoals.length > 0 ? nextSectionNum++ : 0;
   const ackSectionNum = acknowledgedGuardrails.length > 0 ? nextSectionNum++ : 0;
+  const workDaySectionNum = workDaySummary ? nextSectionNum++ : 0;
   const formsSectionNum = filingForms.length > 0 ? nextSectionNum++ : 0;
 
   const horizonSectionHtml = horizonSummary
@@ -682,6 +699,127 @@ export function buildStandalonePrintHtml({
       `;
         })()
       : '';
+
+  const workDaySectionHtml = workDaySummary
+    ? (() => {
+        const spouseRowsHtml = workDaySummary.spouses
+          .map((sp) => {
+            const nonDefaultLocs = sp.locationBreakdown.filter((b) => !b.isDefault);
+            const locText =
+              nonDefaultLocs.length > 0
+                ? nonDefaultLocs
+                    .map(
+                      (b) =>
+                        `${b.locationCode}: ${b.eligibleDays}d (${b.shareOfEligiblePct.toFixed(1)}%)${
+                          b.extraNonEligibleDays > 0 ? ` +${b.extraNonEligibleDays} wknd/hol` : ''
+                        }`
+                    )
+                    .join(' · ')
+                : `None (100.0% ${workDaySummary.defaultState})`;
+            return `
+          <tr>
+            <td class="strong">${e(sp.displayName)}</td>
+            <td class="num strong">${e(sp.netDefaultStateDays)}d <span class="muted">(${e(
+              sp.netDefaultStatePct.toFixed(1)
+            )}%)</span></td>
+            <td class="num">${e(sp.overriddenEligibleDays)}d <span class="muted">(${e(
+              sp.overriddenPct.toFixed(1)
+            )}%)</span></td>
+            <td>${e(locText)}</td>
+            <td class="num mono">${e(sp.eligibleWorkDays)}d</td>
+          </tr>`;
+          })
+          .join('');
+
+        const entriesTableHtml =
+          workDaySummary.entriesForYear.length > 0
+            ? `
+      <div style="margin-top:8px;">
+        <div style="font-size:9.5px;font-weight:700;color:#475569;text-transform:uppercase;letter-spacing:0.04em;margin-bottom:4px;">
+          Logged Away / Work Override Ranges (${workDaySummary.entriesForYear.length})
+        </div>
+        <table>
+          <thead>
+            <tr>
+              <th style="width:14%;">Spouse</th>
+              <th style="width:18%;">Location</th>
+              <th style="width:18%;">Logged Dates</th>
+              <th style="width:18%;">Effective Window</th>
+              <th style="width:22%;">Counting Rules</th>
+              <th class="num" style="width:10%;">Days</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${workDaySummary.entriesForYear
+              .map((ev) => {
+                const spName =
+                  ev.entry.spouse === 'spouse' ? effectiveSpouseName : effectivePrimaryName;
+                const effRange =
+                  ev.clampedStartDate && ev.clampedEndDate
+                    ? `${ev.clampedStartDate} to ${ev.clampedEndDate}`
+                    : 'Empty';
+                return `
+            <tr>
+              <td class="strong">${e(spName)}</td>
+              <td><span class="mono strong">${e(ev.entry.location_code)}</span>${
+                ev.entry.label ? ` <span class="muted">&mdash; ${e(ev.entry.label)}</span>` : ''
+              }</td>
+              <td class="mono">${e(ev.entry.start_date)} to ${e(ev.entry.end_date)}</td>
+              <td class="mono">${e(effRange)}</td>
+              <td class="muted">${e(formatWorkDayOverrideRulesSummary(ev.entry))}</td>
+              <td class="num strong">${e(ev.eligibleWorkDaysCounted)}d${
+                ev.extraNonEligibleDays > 0
+                  ? `<div class="muted" style="font-size:8.5px;font-weight:400;">+${e(
+                      ev.extraNonEligibleDays
+                    )} wknd/hol</div>`
+                  : ''
+              }</td>
+            </tr>`;
+              })
+              .join('')}
+          </tbody>
+        </table>
+      </div>`
+            : `<div class="h-footnote" style="margin-top:6px;">No away or out-of-state work override ranges logged for ${e(
+                workDaySummary.year
+              )}; all ${e(workDaySummary.eligibleWorkDays)} eligible weekdays default to ${e(
+                workDaySummary.defaultState
+              )}.</div>`;
+
+        return `
+    <section class="goals-section" style="margin-top:16px;">
+      <h2>${workDaySectionNum}. State Work-Day Override Log Summary (${e(
+          workDaySummary.year
+        )} &middot; Default ${e(workDaySummary.defaultState)} &middot; Read-Only Informational)</h2>
+      <div class="h-footnote" style="margin:0 0 6px 0;">
+        Strict weekday basis: ${e(workDaySummary.totalCalendarDays)} calendar days &minus; ${e(
+          workDaySummary.weekendDays
+        )} weekend days &minus; ${e(
+          workDaySummary.weekdayHolidays.length
+        )} configured holidays = <strong>${e(
+          workDaySummary.eligibleWorkDays
+        )} eligible work days</strong> (default ${e(
+          workDaySummary.defaultState
+        )}). Informational schedule only &mdash; does not alter tax or revenue apportionment math.
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th style="width:18%;">Spouse</th>
+            <th class="num" style="width:18%;">Net ${e(workDaySummary.defaultState)} Days</th>
+            <th class="num" style="width:18%;">Overridden Days</th>
+            <th style="width:34%;">Overridden Location Breakdown</th>
+            <th class="num" style="width:12%;">Eligible Total</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${spouseRowsHtml}
+        </tbody>
+      </table>
+      ${entriesTableHtml}
+    </section>`;
+      })()
+    : '';
 
   const pageTitle = `${entityName} — ${pnlState.projection_year} CPA Year-End Projection Package`;
 
@@ -1491,6 +1629,8 @@ export function buildStandalonePrintHtml({
         : ''
     }
 
+    ${workDaySectionHtml}
+
     ${formsScopeSectionHtml}
 
     <footer>
@@ -1656,10 +1796,22 @@ export const CpaPrintPackageModal: React.FC<CpaPrintPackageModalProps> = ({
   ).length;
   const filingForms =
     computedYears && computedYears.length > 0 ? buildFilingFormsMap(setup, computedYears) : [];
+  const workDaySummary = shouldShowWorkDaySummaryInCpaPackage(setup)
+    ? computeStateWorkDaySummaryForYear(
+        pnlState.projection_year,
+        setup.state_workday_log,
+        setup,
+        {
+          primaryName,
+          spouseName,
+        }
+      )
+    : null;
   let nextSecNum = setup.has_stock_basis !== false ? 4 : 3;
   const horizonSectionNum = horizonSummary ? nextSecNum++ : 0;
   const goalsSectionNum = meta.activeGoals.length > 0 ? nextSecNum++ : 0;
   const ackSectionNum = acknowledgedGuardrails.length > 0 ? nextSecNum++ : 0;
+  const workDaySectionNum = workDaySummary ? nextSecNum++ : 0;
   const formsSectionNum = filingForms.length > 0 ? nextSecNum++ : 0;
 
   const [printStatus, setPrintStatus] = useState<{
@@ -2881,6 +3033,148 @@ export const CpaPrintPackageModal: React.FC<CpaPrintPackageModalProps> = ({
                   })}
                 </tbody>
               </table>
+            </section>
+          )}
+
+          {/* State Work-Day Override Log Summary (Read-Only Informational Schedule) */}
+          {workDaySummary && (
+            <section>
+              <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-slate-300 pb-1.5 mb-2">
+                <h2 className="text-xs font-bold tracking-wide text-slate-900">
+                  {workDaySectionNum}. State Work-Day Override Log Summary ({workDaySummary.year} ·
+                  Default {workDaySummary.defaultState} · Read-Only)
+                </h2>
+                <span className="text-[10px] text-slate-500">
+                  Informational Only · No Tax or Apportionment Math Impact
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-600 mb-2">
+                Strict weekday basis: {workDaySummary.totalCalendarDays} calendar days &minus;{' '}
+                {workDaySummary.weekendDays} weekend days &minus;{' '}
+                {workDaySummary.weekdayHolidays.length} configured holidays ={' '}
+                <strong className="font-mono text-slate-900">
+                  {workDaySummary.eligibleWorkDays} eligible work days
+                </strong>{' '}
+                (default <span className="font-mono font-semibold">{workDaySummary.defaultState}</span>).
+              </p>
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-slate-300 text-[11px] font-semibold text-slate-600">
+                    <th className="py-1.5 pr-3">Spouse</th>
+                    <th className="py-1.5 px-2 text-right whitespace-nowrap">
+                      Net {workDaySummary.defaultState} Days
+                    </th>
+                    <th className="py-1.5 px-2 text-right whitespace-nowrap">Overridden Days</th>
+                    <th className="py-1.5 px-2">Overridden Location Breakdown</th>
+                    <th className="py-1.5 pl-2 text-right whitespace-nowrap">Eligible Total</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {workDaySummary.spouses.map((sp) => {
+                    const nonDefaultLocs = sp.locationBreakdown.filter((b) => !b.isDefault);
+                    return (
+                      <tr key={sp.spouse}>
+                        <td className="py-1.5 pr-3 font-semibold text-slate-900">
+                          {sp.displayName}
+                        </td>
+                        <td className="py-1.5 px-2 text-right font-mono tabular-nums font-semibold text-teal-800 whitespace-nowrap">
+                          {sp.netDefaultStateDays}d{' '}
+                          <span className="text-[10px] font-normal text-slate-500">
+                            ({sp.netDefaultStatePct.toFixed(1)}%)
+                          </span>
+                        </td>
+                        <td className="py-1.5 px-2 text-right font-mono tabular-nums text-slate-900 whitespace-nowrap">
+                          {sp.overriddenEligibleDays}d{' '}
+                          <span className="text-[10px] text-slate-500">
+                            ({sp.overriddenPct.toFixed(1)}%)
+                          </span>
+                        </td>
+                        <td className="py-1.5 px-2 text-[11px] text-slate-700">
+                          {nonDefaultLocs.length > 0
+                            ? nonDefaultLocs
+                                .map(
+                                  (b) =>
+                                    `${b.locationCode}: ${b.eligibleDays}d (${b.shareOfEligiblePct.toFixed(
+                                      1
+                                    )}%)${
+                                      b.extraNonEligibleDays > 0
+                                        ? ` +${b.extraNonEligibleDays} wknd/hol`
+                                        : ''
+                                    }`
+                                )
+                                .join(' · ')
+                            : `None (100.0% ${workDaySummary.defaultState})`}
+                        </td>
+                        <td className="py-1.5 pl-2 text-right font-mono tabular-nums text-slate-700 whitespace-nowrap">
+                          {sp.eligibleWorkDays}d
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+
+              {workDaySummary.entriesForYear.length > 0 ? (
+                <div className="mt-2.5">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
+                    Logged Away / Work Override Ranges ({workDaySummary.entriesForYear.length})
+                  </div>
+                  <table className="w-full text-left border-collapse text-[11px]">
+                    <thead>
+                      <tr className="border-b border-slate-200 text-[10px] font-semibold text-slate-500">
+                        <th className="py-1 pr-2">Spouse</th>
+                        <th className="py-1 px-2">Location</th>
+                        <th className="py-1 px-2">Logged Dates</th>
+                        <th className="py-1 px-2">Effective Window</th>
+                        <th className="py-1 px-2">Counting Rules</th>
+                        <th className="py-1 pl-2 text-right">Days</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {workDaySummary.entriesForYear.map((ev) => (
+                        <tr key={ev.entry.id}>
+                          <td className="py-1.5 pr-2 font-semibold text-slate-800 whitespace-nowrap">
+                            {ev.entry.spouse === 'spouse' ? spouseName : primaryName}
+                          </td>
+                          <td className="py-1.5 px-2">
+                            <span className="font-mono font-semibold text-slate-900">
+                              {ev.entry.location_code}
+                            </span>
+                            {ev.entry.label && (
+                              <span className="text-slate-500"> — {ev.entry.label}</span>
+                            )}
+                          </td>
+                          <td className="py-1.5 px-2 font-mono text-slate-600 whitespace-nowrap">
+                            {ev.entry.start_date} to {ev.entry.end_date}
+                          </td>
+                          <td className="py-1.5 px-2 font-mono text-slate-700 whitespace-nowrap">
+                            {ev.clampedStartDate && ev.clampedEndDate
+                              ? `${ev.clampedStartDate} to ${ev.clampedEndDate}`
+                              : 'Empty'}
+                          </td>
+                          <td className="py-1.5 px-2 text-slate-500">
+                            {formatWorkDayOverrideRulesSummary(ev.entry)}
+                          </td>
+                          <td className="py-1.5 pl-2 text-right font-mono tabular-nums font-semibold text-slate-900 whitespace-nowrap">
+                            {ev.eligibleWorkDaysCounted}d
+                            {ev.extraNonEligibleDays > 0 && (
+                              <div className="text-[9px] font-normal text-amber-700">
+                                +{ev.extraNonEligibleDays} wknd/hol
+                              </div>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <p className="text-[10px] text-slate-500 mt-1.5">
+                  No away or out-of-state work override ranges logged for {workDaySummary.year}; all{' '}
+                  {workDaySummary.eligibleWorkDays} eligible weekdays default to{' '}
+                  {workDaySummary.defaultState}.
+                </p>
+              )}
             </section>
           )}
 

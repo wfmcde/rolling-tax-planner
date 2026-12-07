@@ -124,8 +124,17 @@
     margin: 0 !important;
   }
 
+  .schedule-sticky-reset {
+    position: static !important;
+    top: auto !important;
+    left: auto !important;
+    box-shadow: none !important;
+  }
+
   /* Eliminate scroll containers & horizontal clipping across wide tables */
+  body.print-screen-mode .overflow-auto,
   body.print-screen-mode .overflow-x-auto,
+  body.print-screen-mode .overflow-x-clip,
   body.print-screen-mode .overflow-y-auto,
   body.print-screen-mode .overflow-hidden {
     overflow: visible !important;
@@ -162,6 +171,11 @@
     white-space: normal !important;
     overflow: visible !important;
     text-overflow: clip !important;
+  }
+
+  body.print-screen-mode th.print-nowrap,
+  body.print-screen-mode td.print-nowrap {
+    white-space: nowrap !important;
   }
 
   body.print-screen-mode tr {

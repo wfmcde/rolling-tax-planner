@@ -64,6 +64,9 @@ import {
 import { usePrintExport } from '../context/PrintExportContext';
 import {
   MONTH_SHORT_NAMES,
+  PRE_FRA_SS_SUSPENSION_BUTTON_HINT,
+  PRE_FRA_SS_SUSPENSION_FRA_AGE,
+  getAgeInTaxYear,
   getPersonBirthMonth,
   updateProfileBirthMonth,
 } from '../utils/personTax';
@@ -1616,7 +1619,7 @@ export const HorizonView: React.FC<HorizonViewProps> = ({
       })()}
 
       {/* 3. Seven-Year Financial Schedule (interactive 2025–2031 grid) */}
-      <div className="bg-white border border-slate-200 rounded-lg">
+      <div className="bg-white border border-slate-200 rounded-lg overflow-x-clip print:overflow-visible">
         <div className="px-5 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <h2 className="text-base font-semibold text-slate-900">
@@ -1712,21 +1715,24 @@ export const HorizonView: React.FC<HorizonViewProps> = ({
             </button>
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse min-w-[780px]">
+          <div className="max-h-[72vh] overflow-y-auto overflow-x-auto print:max-h-none print:overflow-visible">
+            <table className="w-full text-left border-separate border-spacing-0 print:border-collapse min-w-[780px]">
               <thead>
-                <tr className="border-b border-slate-200 bg-slate-50/80">
-                  <th className="py-3 px-3 text-xs font-semibold text-slate-600 w-[196px] min-w-[176px] max-w-[216px]">
+                <tr>
+                  <th className="sticky top-0 left-0 z-30 bg-white border-b border-slate-200 border-r border-r-slate-200/80 shadow-[0_1px_0_0_#e2e8f0,0_2px_4px_-1px_rgba(15,23,42,0.06)] print:static print:shadow-none print:border-r-0 schedule-sticky-reset py-3 px-3 text-xs font-semibold text-slate-600 w-[196px] min-w-[176px] max-w-[216px]">
                     Line Item
                   </th>
                   {computed.map((c) => {
                     const isSel = c.tax_year === selectedYear;
+                    const isLockedCol = c.record_mode === 'actuals' || c.is_locked_actuals;
                     const modeShort = c.record_mode === 'actuals' ? 'Act' : 'Edit';
                     const modeFull = c.record_mode === 'actuals' ? 'Locked Actuals' : 'Editable Forecast';
                     return (
                       <th
                         key={c.tax_year}
-                        className="py-2.5 px-1.5 last:pr-2.5 text-right min-w-[86px]"
+                        className={`sticky top-0 z-20 border-b border-slate-200 shadow-[0_1px_0_0_#e2e8f0,0_2px_4px_-1px_rgba(15,23,42,0.06)] print:static print:shadow-none schedule-sticky-reset py-2.5 px-1.5 last:pr-2.5 text-right min-w-[86px] ${
+                          isLockedCol ? 'bg-slate-50' : 'bg-white'
+                        }`}
                       >
                         <button
                           type="button"
@@ -1755,12 +1761,14 @@ export const HorizonView: React.FC<HorizonViewProps> = ({
               <tbody>
                 {visibleSections.map(({ section, rows }) => (
                   <React.Fragment key={section.id}>
-                    <tr className="bg-slate-100/80 border-y border-slate-200">
+                    <tr>
                       <td
                         colSpan={computed.length + 1}
-                        className="py-2 px-3 text-xs font-semibold text-slate-800"
+                        className="py-2 px-3 text-xs font-semibold text-slate-800 bg-slate-100 border-y border-slate-200"
                       >
-                        {section.title}
+                        <span className="sticky left-3 inline-block print:static schedule-sticky-reset">
+                          {section.title}
+                        </span>
                       </td>
                     </tr>
                     {rows.map((row) => {
@@ -1788,22 +1796,39 @@ export const HorizonView: React.FC<HorizonViewProps> = ({
 
                       const rowBg =
                         row.highlight === 'primary'
-                          ? 'bg-slate-900 text-white hover:bg-slate-900'
+                          ? 'bg-slate-900 text-white hover:bg-slate-900 group/row'
                           : row.highlight === 'secondary'
-                          ? 'bg-teal-50/70 hover:bg-teal-50'
+                          ? 'bg-teal-50/70 hover:bg-teal-50 group/row'
                           : isCollapsibleParent
                           ? isGroupExpanded
-                            ? `bg-slate-50/70 hover:bg-teal-50/40 group ${
+                            ? `bg-slate-50/70 hover:bg-teal-50/40 group group/row ${
                                 isEditableParent ? '' : 'cursor-pointer select-none'
                               }`
-                            : `hover:bg-teal-50/40 group ${
+                            : `bg-white hover:bg-teal-50/40 group group/row ${
                                 isEditableParent ? '' : 'cursor-pointer select-none'
                               }`
                           : isGroupedChild
-                          ? 'bg-slate-50/45 hover:bg-slate-100/60'
-                          : 'hover:bg-slate-50/70';
+                          ? 'bg-slate-50/45 hover:bg-slate-100/60 group/row'
+                          : 'bg-white hover:bg-slate-50/70 group/row';
+
+                      const stickyLeftCellBg =
+                        row.highlight === 'primary'
+                          ? 'bg-slate-900'
+                          : row.highlight === 'secondary'
+                          ? 'bg-teal-50'
+                          : isCollapsibleParent
+                          ? isGroupExpanded
+                            ? 'bg-slate-50 group-hover/row:bg-teal-50'
+                            : 'bg-white group-hover/row:bg-teal-50'
+                          : isGroupedChild
+                          ? 'bg-slate-50 group-hover/row:bg-slate-100'
+                          : 'bg-white group-hover/row:bg-slate-50';
 
                       const isPrimaryHighlight = row.highlight === 'primary';
+                      const cellBorderBottom = isPrimaryHighlight
+                        ? 'border-b border-slate-800'
+                        : 'border-b border-slate-100';
+
                       const isCompactRow =
                         row.section === 'scorp_basis' ||
                         row.section === 'personal_taxable' ||
@@ -1821,13 +1846,13 @@ export const HorizonView: React.FC<HorizonViewProps> = ({
                               ? () => toggleGroup(row.id)
                               : undefined
                           }
-                          className={`border-b ${
-                            isPrimaryHighlight ? 'border-slate-800' : 'border-slate-100'
-                          } transition-colors ${rowBg}`}
+                          className={`transition-colors ${rowBg}`}
                         >
                           <td
                             onClick={isEditableParent ? () => toggleGroup(row.id) : undefined}
-                            className={`${isCompactRow ? 'py-1.5' : 'py-2'} align-top w-[196px] max-w-[216px] whitespace-normal break-words ${
+                            className={`sticky left-0 z-10 print:static schedule-sticky-reset ${stickyLeftCellBg} ${cellBorderBottom} border-r border-r-slate-200/70 print:border-r-0 ${
+                              isCompactRow ? 'py-1.5' : 'py-2'
+                            } align-top w-[196px] max-w-[216px] whitespace-normal break-words transition-colors ${
                               isGroupedChild ? 'pl-5 pr-2.5' : 'px-3'
                             } ${isEditableParent ? 'cursor-pointer select-none' : ''}`}
                           >
@@ -2040,7 +2065,7 @@ export const HorizonView: React.FC<HorizonViewProps> = ({
                             return (
                               <td
                                 key={c.tax_year}
-                                className={`${
+                                className={`${cellBorderBottom} ${
                                   isCompactRow ? 'py-1.5' : 'py-2'
                                 } px-1.5 last:pr-2.5 text-right align-top ${
                                   !isPrimaryHighlight && c.record_mode === 'actuals'
@@ -2195,45 +2220,71 @@ export const HorizonView: React.FC<HorizonViewProps> = ({
                                 )}
 
                                 {/* Compact On / Suspended / Off Toggle stacked cleanly beneath dollar value */}
-                                {isSsRow && editable && (
-                                  <div className="mt-1 flex justify-end">
-                                    <div
-                                      className="inline-flex items-center rounded border border-slate-200 bg-slate-50 p-0.5 gap-0.5"
-                                      role="group"
-                                      aria-label={`${rowLabel} ${c.tax_year} status`}
-                                    >
-                                      {(
-                                        [
-                                          { id: 'on', label: 'On' },
-                                          { id: 'suspended', label: 'Susp' },
-                                          { id: 'off', label: 'Off' },
-                                        ] as const
-                                      ).map((opt) => {
-                                        const active = activeSsMode === opt.id;
-                                        return (
-                                          <button
-                                            key={opt.id}
-                                            type="button"
-                                            onClick={() =>
-                                              handleSsModeChange(ssPerson, c.tax_year, opt.id)
-                                            }
-                                            className={`px-1 py-0.5 text-[9px] font-medium rounded-sm leading-none transition-colors ${
-                                              active
-                                                ? opt.id === 'on'
-                                                  ? 'bg-emerald-700 text-white'
-                                                  : opt.id === 'suspended'
-                                                  ? 'bg-teal-700 text-white'
-                                                  : 'bg-slate-600 text-white'
-                                                : 'text-slate-500 hover:text-slate-800'
-                                            }`}
-                                          >
-                                            {opt.label}
-                                          </button>
-                                        );
-                                      })}
+                                {isSsRow && editable && (() => {
+                                  const personProfile =
+                                    ssPerson === 'bill'
+                                      ? setup.primary_profile
+                                      : setup.spouse_profile;
+                                  const fallbackBirthYear =
+                                    ssPerson === 'bill'
+                                      ? setup.primary_birth_year
+                                      : setup.spouse_birth_year;
+                                  const personAgeInYear = getAgeInTaxYear(
+                                    personProfile?.birth_date,
+                                    c.tax_year,
+                                    personProfile ? null : fallbackBirthYear
+                                  );
+                                  const isPreFraYear =
+                                    personAgeInYear !== null &&
+                                    personAgeInYear < PRE_FRA_SS_SUSPENSION_FRA_AGE;
+
+                                  return (
+                                    <div className="mt-1 flex justify-end">
+                                      <div
+                                        className="inline-flex items-center rounded border border-slate-200 bg-slate-50 p-0.5 gap-0.5"
+                                        role="group"
+                                        aria-label={`${rowLabel} ${c.tax_year} status`}
+                                      >
+                                        {(
+                                          [
+                                            { id: 'on', label: 'On' },
+                                            { id: 'suspended', label: 'Susp' },
+                                            { id: 'off', label: 'Off' },
+                                          ] as const
+                                        ).map((opt) => {
+                                          const active = activeSsMode === opt.id;
+                                          const suspTooltip =
+                                            opt.id === 'suspended' && isPreFraYear
+                                              ? PRE_FRA_SS_SUSPENSION_BUTTON_HINT
+                                              : undefined;
+                                          return (
+                                            <button
+                                              key={opt.id}
+                                              type="button"
+                                              title={suspTooltip}
+                                              onClick={() =>
+                                                handleSsModeChange(ssPerson, c.tax_year, opt.id)
+                                              }
+                                              className={`px-1 py-0.5 text-[9px] font-medium rounded-sm leading-none transition-colors ${
+                                                active
+                                                  ? opt.id === 'on'
+                                                    ? 'bg-emerald-700 text-white'
+                                                    : opt.id === 'suspended'
+                                                    ? isPreFraYear
+                                                      ? 'bg-amber-600 text-white'
+                                                      : 'bg-teal-700 text-white'
+                                                    : 'bg-slate-600 text-white'
+                                                  : 'text-slate-500 hover:text-slate-800'
+                                              }`}
+                                            >
+                                              {opt.label}
+                                            </button>
+                                          );
+                                        })}
+                                      </div>
                                     </div>
-                                  </div>
-                                )}
+                                  );
+                                })()}
 
                                 {/* Status / Alert Badge(s) — compact vertical stack preserves 7-column desktop fit */}
                                 {(cell.badge || cell.secondaryBadge) && (

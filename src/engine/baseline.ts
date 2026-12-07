@@ -22,13 +22,20 @@ import {
   createInitialPnlBalanceSheetState,
   normalizePnlBalanceSheetState,
 } from './pnlBalanceSheet';
-import { DEFAULT_IRMAA_GROWTH_RATE, sanitizeIrmaaThresholdOverrides } from './irmaa';
+import {
+  DEFAULT_IRMAA_GROWTH_RATE,
+  computeFormulaIrmaaStartingThreshold,
+  sanitizeIrmaaThresholdOverrides,
+} from './irmaa';
+import { resolvePlanningGoals } from './planningGoals';
 import {
   DEFAULT_PROFILE_SEED,
+  createDefaultSeedWorkDayLog,
   getDefaultSeedLeverDispositionsForYear,
   isDefaultSeedSetup,
 } from '../data/profiles';
 import { sanitizeLeverDispositions } from './taxReductionLevers';
+import { sanitizeStateWorkDayLogConfig } from './stateWorkDays';
 import { calculateSixYearPlan } from './taxEngine';
 import { computeDbpActuarialWaterfall } from './dbpActuarial';
 import {
@@ -452,6 +459,7 @@ export function createInitialBaselineState(): PlannerState {
       default_split: { ...DEFAULT_PROFILE_SEED.default_state_revenue_split },
       year_overrides: {},
     },
+    state_workday_log: createDefaultSeedWorkDayLog(),
     workspace_profile_kind: 'default',
     deduction_method: (rawYear1.form_1040.deduction_method as 'standard' | 'itemized') || 'standard',
     custom_itemized_deduction: 34700,
@@ -1520,6 +1528,24 @@ export function normalizePlannerState(raw: PlannerState): PlannerState {
   const irmaaThresholdOverrides = sanitizeIrmaaThresholdOverrides(
     raw.setup.irmaa_threshold_overrides
   );
+  // Ensure 2028 coverage year (2026 MAGI lookback) MFJ active threshold uses $231,000 instead of stale $229,000
+  const effectiveFilingStatus = raw.setup.filing_status ?? 'married_filing_jointly';
+  if (effectiveFilingStatus === 'married_filing_jointly') {
+    const formula2028 = computeFormulaIrmaaStartingThreshold(
+      2028,
+      'married_filing_jointly',
+      irmaaThresholdGrowthRate
+    );
+    if (irmaaThresholdOverrides[2028] === 229000) {
+      if (formula2028 === 231000) {
+        delete irmaaThresholdOverrides[2028];
+      } else {
+        irmaaThresholdOverrides[2028] = 231000;
+      }
+    } else if (irmaaThresholdOverrides[2028] === undefined && formula2028 === 229000) {
+      irmaaThresholdOverrides[2028] = 231000;
+    }
+  }
 
   const rawActuarial = raw.setup.dbp_actuarial;
   const fallbackActuarial = isDefaultSeedEntity
@@ -1614,6 +1640,7 @@ export function normalizePlannerState(raw: PlannerState): PlannerState {
           : 'revenue_proportional',
     },
     irmaa_threshold_overrides: irmaaThresholdOverrides,
+    state_workday_log: sanitizeStateWorkDayLogConfig(raw.setup.state_workday_log),
   };
 
   // Normalize Setup state_revenue_apportionment & migrate legacy 50/50 default-profile forecast years
@@ -1747,6 +1774,19 @@ export function normalizePlannerState(raw: PlannerState): PlannerState {
   finalYears = finalYears.map((yr) => {
     const cleanDispositions = sanitizeLeverDispositions(yr.lever_dispositions);
     if (cleanDispositions !== undefined) {
+      const emp401k = cleanDispositions.employee_401k_room;
+      if (emp401k && emp401k.note.includes('$229,000 IRMAA threshold')) {
+        return {
+          ...yr,
+          lever_dispositions: {
+            ...cleanDispositions,
+            employee_401k_room: {
+              ...emp401k,
+              note: emp401k.note.replace(/\$229,000 IRMAA threshold/g, '$231,000 IRMAA threshold'),
+            },
+          },
+        };
+      }
       return { ...yr, lever_dispositions: cleanDispositions };
     }
     if (isDefaultSeedEntity && !yr.is_locked_actuals) {
@@ -1814,10 +1854,15 @@ export function normalizePlannerState(raw: PlannerState): PlannerState {
     }
   }
 
+  const normalizedPlanningGoals = Array.isArray(raw.planning_goals)
+    ? resolvePlanningGoals(raw.planning_goals, finalSetup, finalSetup.current_tax_year)
+    : undefined;
+
   return reconcileDerivedPlannerState({
     ...raw,
     setup: finalSetup,
     years: finalYears,
+    ...(normalizedPlanningGoals ? { planning_goals: normalizedPlanningGoals } : {}),
     schedule_view: {
       preset: 'full',
       custom_line_item_ids: [...ALL_SCHEDULE_ITEM_IDS],

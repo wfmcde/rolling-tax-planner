@@ -72,9 +72,11 @@ const SKIP_SELECTOR =
  */
 export function sanitizePdfText(raw: string): string {
   return raw
-    .replace(/\u00a0/g, ' ')
+    .replace(/[\u00a0\u2007\u2009\u202f]/g, ' ')
     .replace(/\u2192/g, '->')
     .replace(/\u21b3/g, '  - ')
+    .replace(/\u2264/g, '<=')
+    .replace(/\u2265/g, '>=')
     .replace(/\u0394/g, 'Delta ')
     .replace(/\u03b1/g, 'alpha')
     .replace(/\u00a7/g, 'Sec. ')
@@ -324,9 +326,16 @@ function extractTableRows(
   return rows;
 }
 
-type ExtractedBlock =
+export type ExtractedBlock =
   | { kind: 'heading'; level: 1 | 2 | 3; text: string; subtitle?: string }
-  | { kind: 'table'; head: CellDef[][]; body: CellDef[][]; foot: CellDef[][]; colCount: number }
+  | {
+      kind: 'table';
+      head: CellDef[][];
+      body: CellDef[][];
+      foot: CellDef[][];
+      colCount: number;
+      tableKey?: string;
+    }
   | { kind: 'cards'; items: string[] }
   | { kind: 'kv'; pairs: [string, string][] }
   | { kind: 'callout'; tone: 'dark' | 'warn' | 'ok' | 'neutral'; text: string };
@@ -374,7 +383,7 @@ function extractFormPairs(container: Element): [string, string][] {
   return pairs;
 }
 
-function collectBlocksFromDom(root: HTMLElement): ExtractedBlock[] {
+export function collectBlocksFromDom(root: HTMLElement): ExtractedBlock[] {
   const blocks: ExtractedBlock[] = [];
   const visited = new WeakSet<Element>();
 
@@ -405,7 +414,145 @@ function collectBlocksFromDom(root: HTMLElement): ExtractedBlock[] {
       );
 
       if (head.length > 0 || body.length > 0 || foot.length > 0) {
-        blocks.push({ kind: 'table', head, body, foot, colCount: maxCols });
+        blocks.push({
+          kind: 'table',
+          head,
+          body,
+          foot,
+          colCount: maxCols,
+          tableKey: table.getAttribute('data-pdf-table') ?? undefined,
+        });
+      }
+      markVisited(node);
+      return;
+    }
+
+    // 1b. Definition list (<dl>) summary waterfall (e.g., Form 1040 Summary)
+    if (tag === 'dl') {
+      const body: CellDef[][] = [];
+      for (const rowEl of Array.from(node.children)) {
+        if (isHiddenOrExcluded(rowEl)) continue;
+        const dt = rowEl.querySelector('dt');
+        const dd = rowEl.querySelector('dd');
+        if (!dt || !dd) continue;
+        const leftText = getSingleLineText(dt);
+        const rightText = getCleanText(dd);
+        if (!leftText && !rightText) continue;
+        const dtCls = typeof dt.className === 'string' ? dt.className : '';
+        const isBold = dtCls.includes('font-semibold') || dtCls.includes('font-bold');
+        body.push([
+          {
+            content: leftText,
+            styles: isBold ? { fontStyle: 'bold', fillColor: [248, 250, 252] } : {},
+          },
+          {
+            content: rightText,
+            styles: {
+              halign: 'right',
+              ...(isBold ? { fontStyle: 'bold', fillColor: [248, 250, 252] } : {}),
+            },
+          },
+        ]);
+      }
+      if (body.length > 0) {
+        blocks.push({
+          kind: 'table',
+          head: [
+            [
+              { content: 'Summary Line Item', styles: { halign: 'left' } },
+              { content: 'Amount', styles: { halign: 'right' } },
+            ],
+          ],
+          body,
+          foot: [],
+          colCount: 2,
+          tableKey: 'form1040-summary',
+        });
+      }
+      markVisited(node);
+      return;
+    }
+
+    // 1c. Dedicated Form 1040 Medicare & IRMAA summary section (keeps Primary/Spouse rows stacked cleanly)
+    const pdfSection = node.getAttribute('data-pdf-section');
+    if (pdfSection === 'medicare-irmaa') {
+      const titleEl = node.querySelector('[data-pdf-medicare-title]');
+      const lookbackEl = node.querySelector('[data-pdf-medicare-lookback]');
+      const surchargeEl = node.querySelector('[data-pdf-medicare-surcharge]');
+      const futureEl = node.querySelector('[data-pdf-medicare-future]');
+      const enrolledRows = Array.from(node.querySelectorAll('[data-pdf-medicare-row]'));
+
+      const titleText = titleEl ? getSingleLineText(titleEl) : 'Medicare & IRMAA';
+      const surchargeText = surchargeEl ? getSingleLineText(surchargeEl) : '';
+      const body: CellDef[][] = [];
+      if (lookbackEl) {
+        body.push([
+          { content: getSingleLineText(lookbackEl), styles: { halign: 'left' } },
+          { content: surchargeText, styles: { halign: 'right', fontStyle: 'bold' } },
+        ]);
+      }
+      if (futureEl) {
+        body.push([
+          { content: getSingleLineText(futureEl), colSpan: 2, styles: { halign: 'left' } },
+        ]);
+      }
+      for (const row of enrolledRows) {
+        const spans = Array.from(row.children).filter((c) => !isHiddenOrExcluded(c));
+        const left = spans[0] ? getSingleLineText(spans[0]) : getSingleLineText(row);
+        const right = spans[1] ? getSingleLineText(spans[1]) : '';
+        body.push([
+          { content: left, styles: { halign: 'left', fillColor: [248, 250, 252] } },
+          {
+            content: right,
+            styles: { halign: 'right', fontStyle: 'bold', fillColor: [248, 250, 252] },
+          },
+        ]);
+      }
+      if (body.length > 0) {
+        blocks.push({
+          kind: 'table',
+          head: [
+            [
+              { content: titleText, styles: { halign: 'left' } },
+              { content: 'Annual Impact', styles: { halign: 'right' } },
+            ],
+          ],
+          body,
+          foot: [],
+          colCount: 2,
+          tableKey: 'medicare-irmaa',
+        });
+      }
+      markVisited(node);
+      return;
+    }
+
+    // 1d. Dedicated Form 1040 Roth IRA Guardrail callout (positioned cleanly below Medicare rows)
+    if (pdfSection === 'roth-guardrail') {
+      const titleEl = node.querySelector('[data-pdf-roth-title]');
+      const badgeEl = node.querySelector('[data-pdf-roth-badge]');
+      const detailEl = node.querySelector('[data-pdf-roth-detail]');
+      const allowableEl = node.querySelector('[data-pdf-roth-allowable]');
+      const rawTone = node.getAttribute('data-pdf-tone');
+      const tone: 'warn' | 'ok' | 'neutral' =
+        rawTone === 'danger' || rawTone === 'warning'
+          ? 'warn'
+          : rawTone === 'ok' || rawTone === 'success'
+          ? 'ok'
+          : 'neutral';
+      const titleLine = [
+        titleEl ? getSingleLineText(titleEl) : 'Roth IRA MAGI Phase-Out Guardrail',
+        badgeEl ? `[${getSingleLineText(badgeEl)}]` : '',
+      ]
+        .filter(Boolean)
+        .join('  ');
+      const lines = [
+        titleLine,
+        detailEl ? getSingleLineText(detailEl) : '',
+        allowableEl ? getSingleLineText(allowableEl) : '',
+      ].filter(Boolean);
+      if (lines.length > 0) {
+        blocks.push({ kind: 'callout', tone, text: lines.join('\n') });
       }
       markVisited(node);
       return;
@@ -441,7 +588,7 @@ function collectBlocksFromDom(root: HTMLElement): ExtractedBlock[] {
     const hasTableDescendant = node.querySelector('table') !== null;
 
     // 3. Dark Actuarial Formula Chain / Summary Callout Strip (no tables inside)
-    if (!hasTableDescendant && cls.includes('bg-slate-900')) {
+    if (!hasTableDescendant && tag !== 'span' && cls.includes('bg-slate-900')) {
       const text = getCleanText(node);
       if (text) {
         blocks.push({ kind: 'callout', tone: 'dark', text });
@@ -450,9 +597,11 @@ function collectBlocksFromDom(root: HTMLElement): ExtractedBlock[] {
       return;
     }
 
-    // 4. Alert / Status Banners (amber, red, emerald) without nested tables/headings
+    // 4. Block-level Alert / Status Banners (amber, red, emerald) — never rip out inline <span> badges
     if (
       !hasTableDescendant &&
+      tag !== 'span' &&
+      tag !== 'button' &&
       !node.querySelector('h1, h2, h3') &&
       (cls.includes('bg-amber-50') || cls.includes('bg-red-50') || cls.includes('bg-emerald-50')) &&
       cls.includes('border')
@@ -532,6 +681,82 @@ interface PdfLayoutMetrics {
   marginTop: number;
   marginBottom: number;
   contentWidth: number;
+}
+
+function getHeaderCellText(cell: CellDef | undefined): string {
+  if (cell && typeof cell === 'object' && 'content' in cell) {
+    return String(cell.content ?? '');
+  }
+  return String(cell ?? '');
+}
+
+/**
+ * Computes deterministic autoTable column widths so wide text columns never crush
+ * rightmost currency totals (especially State Total Tax in the Seven-Year Multi-State
+ * Tax & Residency Matrix).
+ */
+export function resolvePdfTableColumnStyles(
+  head: CellDef[][],
+  colCount: number,
+  contentWidth: number,
+  tableKey?: string
+): Record<number, Partial<Styles>> {
+  const firstHeadText = getHeaderCellText(head[0]?.[0]);
+  const lastHeadText = getHeaderCellText(head[0]?.[Math.max(0, (head[0]?.length ?? 1) - 1)]);
+  const isFormsMapTable = colCount === 7 && firstHeadText.startsWith('Form / Schedule');
+  const isMultiStateMatrixTable =
+    tableKey === 'multistate-matrix' ||
+    (colCount === 5 &&
+      firstHeadText === 'Tax Year' &&
+      /state\s+tax|state\s+total\s+tax|total\s+state\s+tax/i.test(lastHeadText));
+
+  const columnStyles: Record<number, Partial<Styles>> = {};
+
+  if (isMultiStateMatrixTable) {
+    const w0 = Math.round(contentWidth * 0.09);
+    const w2 = Math.round(contentWidth * 0.13);
+    const w3 = Math.round(contentWidth * 0.14);
+    const w4 = Math.max(96, Math.round(contentWidth * 0.16));
+    const w1 = Math.max(180, Math.floor(contentWidth - w0 - w2 - w3 - w4));
+    columnStyles[0] = { cellWidth: w0, halign: 'left', fontStyle: 'bold' };
+    columnStyles[1] = { cellWidth: w1, halign: 'left', overflow: 'linebreak' };
+    columnStyles[2] = { cellWidth: w2, halign: 'right' };
+    columnStyles[3] = { cellWidth: w3, halign: 'right' };
+    columnStyles[4] = { cellWidth: w4, minCellWidth: 96, halign: 'right', fontStyle: 'bold' };
+    return columnStyles;
+  }
+
+  if (tableKey === 'form1040-summary' || tableKey === 'medicare-irmaa') {
+    const w1 = Math.max(130, Math.round(contentWidth * 0.28));
+    const w0 = Math.max(200, Math.floor(contentWidth - w1));
+    columnStyles[0] = { cellWidth: w0, halign: 'left' };
+    columnStyles[1] = { cellWidth: w1, halign: 'right' };
+    return columnStyles;
+  }
+
+  if (isFormsMapTable) {
+    columnStyles[0] = { cellWidth: Math.round(contentWidth * 0.16) };
+    columnStyles[1] = { cellWidth: Math.round(contentWidth * 0.14) };
+    columnStyles[2] = { cellWidth: Math.round(contentWidth * 0.08) };
+    columnStyles[3] = { cellWidth: Math.round(contentWidth * 0.08) };
+    columnStyles[4] = { cellWidth: Math.round(contentWidth * 0.12) };
+    columnStyles[5] = { cellWidth: Math.round(contentWidth * 0.08) };
+    columnStyles[6] = { cellWidth: Math.round(contentWidth * 0.34) };
+  } else if (colCount === 5 && /tax|total/i.test(lastHeadText)) {
+    const w4 = Math.max(96, Math.round(contentWidth * 0.16));
+    columnStyles[4] = { cellWidth: w4, minCellWidth: 96, halign: 'right', fontStyle: 'bold' };
+  } else if (colCount >= 6 && colCount <= 9 && !firstHeadText.startsWith('Year')) {
+    // E.g. Seven-Year Horizon (Line Item + 7 years) or CPA Horizon Summary (Metric + 7 years + Total)
+    columnStyles[0] = {
+      cellWidth: Math.round(contentWidth * (colCount >= 8 ? 0.26 : 0.3)),
+    };
+  } else if (colCount >= 9) {
+    // E.g. 10-column DBP Actuarial Matrix
+    columnStyles[0] = { cellWidth: Math.round(contentWidth * 0.1) };
+    columnStyles[colCount - 1] = { cellWidth: Math.round(contentWidth * 0.14) };
+  }
+
+  return columnStyles;
 }
 
 /**
@@ -704,36 +929,12 @@ function renderBlocksIntoPdf(
       const fontSize = block.colCount >= 9 ? 6.5 : block.colCount >= 6 ? 7.2 : 7.8;
       const cellPadding = block.colCount >= 9 ? 2.5 : 3;
 
-      const firstHeadCell = block.head[0]?.[0];
-      const firstHeadText =
-        typeof firstHeadCell === 'object' && firstHeadCell && 'content' in firstHeadCell
-          ? String(firstHeadCell.content ?? '')
-          : String(firstHeadCell ?? '');
-      const isFormsMapTable = block.colCount === 7 && firstHeadText.startsWith('Form / Schedule');
-
-      const columnStyles: Record<number, Partial<Styles>> = {};
-      if (isFormsMapTable) {
-        columnStyles[0] = { cellWidth: Math.round(contentWidth * 0.16) };
-        columnStyles[1] = { cellWidth: Math.round(contentWidth * 0.14) };
-        columnStyles[2] = { cellWidth: Math.round(contentWidth * 0.08) };
-        columnStyles[3] = { cellWidth: Math.round(contentWidth * 0.08) };
-        columnStyles[4] = { cellWidth: Math.round(contentWidth * 0.12) };
-        columnStyles[5] = { cellWidth: Math.round(contentWidth * 0.08) };
-        columnStyles[6] = { cellWidth: Math.round(contentWidth * 0.34) };
-      } else if (
-        block.colCount >= 6 &&
-        block.colCount <= 9 &&
-        !firstHeadText.startsWith('Year')
-      ) {
-        // E.g. Seven-Year Horizon (Line Item + 7 years) or CPA Horizon Summary (Metric + 7 years + Total)
-        columnStyles[0] = {
-          cellWidth: Math.round(contentWidth * (block.colCount >= 8 ? 0.26 : 0.30)),
-        };
-      } else if (block.colCount >= 9) {
-        // E.g. 10-column DBP Actuarial Matrix
-        columnStyles[0] = { cellWidth: Math.round(contentWidth * 0.10) };
-        columnStyles[block.colCount - 1] = { cellWidth: Math.round(contentWidth * 0.14) };
-      }
+      const columnStyles = resolvePdfTableColumnStyles(
+        block.head,
+        block.colCount,
+        contentWidth,
+        block.tableKey
+      );
 
       autoTable(doc, {
         startY: cursorY,

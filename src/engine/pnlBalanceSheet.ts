@@ -11,6 +11,11 @@ import type { EvaluatedPlanningGoal } from './planningGoals';
 import { buildCpaHorizonSummary, reconcileCpaGoalsWithHorizon } from './cpaHorizonSummary';
 import { getPersonNames } from './scheduleCatalog';
 import {
+  computeStateWorkDaySummaryForYear,
+  formatWorkDayOverrideRulesSummary,
+  shouldShowWorkDaySummaryInCpaPackage,
+} from './stateWorkDays';
+import {
   getSetupBusinessIdentity,
   getSetupStates,
   getStateFullName,
@@ -2413,6 +2418,73 @@ export function buildCpaProjectionCsv(
         item.varianceSummary,
         item.goal.why_it_matters,
       ]);
+    }
+  }
+
+  if (shouldShowWorkDaySummaryInCpaPackage(setup)) {
+    const wdSummary = computeStateWorkDaySummaryForYear(
+      pnlState.projection_year,
+      setup.state_workday_log,
+      setup
+    );
+    rows.push([]);
+    rows.push([
+      `STATE WORK-DAY OVERRIDE LOG SUMMARY (${wdSummary.year} · DEFAULT ${wdSummary.defaultState} · INFORMATIONAL ONLY)`,
+      `Net ${wdSummary.defaultState} Days`,
+      'Overridden Days',
+      'Eligible Work Days',
+      'Overridden Location Breakdown',
+      'Calendar Basis',
+    ]);
+    const calBasis = `${wdSummary.totalCalendarDays} cal - ${wdSummary.weekendDays} wknd - ${wdSummary.weekdayHolidays.length} hol = ${wdSummary.eligibleWorkDays} eligible`;
+    for (const sp of wdSummary.spouses) {
+      const nonDef = sp.locationBreakdown.filter((b) => !b.isDefault);
+      const locText =
+        nonDef.length > 0
+          ? nonDef
+              .map(
+                (b) =>
+                  `${b.locationCode}: ${b.eligibleDays}d (${b.shareOfEligiblePct.toFixed(1)}%)${
+                    b.extraNonEligibleDays > 0 ? ` +${b.extraNonEligibleDays} wknd/hol` : ''
+                  }`
+              )
+              .join(' | ')
+          : `None (100.0% ${wdSummary.defaultState})`;
+      rows.push([
+        sp.displayName,
+        `${sp.netDefaultStateDays} (${sp.netDefaultStatePct.toFixed(1)}%)`,
+        `${sp.overriddenEligibleDays} (${sp.overriddenPct.toFixed(1)}%)`,
+        wdSummary.eligibleWorkDays,
+        locText,
+        calBasis,
+      ]);
+    }
+    if (wdSummary.entriesForYear.length > 0) {
+      rows.push([
+        'WORK-DAY OVERRIDE RANGES',
+        'Spouse',
+        'Location',
+        'Logged Dates',
+        'Effective Window',
+        'Counting Rules',
+        'Counted Days',
+      ]);
+      for (const ev of wdSummary.entriesForYear) {
+        const spName = ev.entry.spouse === 'spouse' ? spouseName : primaryName;
+        rows.push([
+          ev.entry.label || ev.entry.location_code,
+          spName,
+          ev.entry.location_code,
+          `${ev.entry.start_date} to ${ev.entry.end_date}`,
+          ev.clampedStartDate && ev.clampedEndDate
+            ? `${ev.clampedStartDate} to ${ev.clampedEndDate}`
+            : 'Empty',
+          formatWorkDayOverrideRulesSummary(ev.entry),
+          ev.extraNonEligibleDays > 0
+            ? `${ev.eligibleWorkDaysCounted} (+${ev.extraNonEligibleDays} wknd/hol)`
+            : ev.eligibleWorkDaysCounted,
+        ]);
+      }
     }
   }
 

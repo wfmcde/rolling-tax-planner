@@ -18,6 +18,7 @@ import type {
   PnlLineAmounts,
   PnlLineId,
   SetupConfig,
+  StateWorkDayLogConfig,
   TaxYearRecord,
 } from '../types/tax';
 import { DEFAULT_IRMAA_GROWTH_RATE } from '../engine/irmaa';
@@ -388,10 +389,28 @@ export const DEFAULT_PROFILE_SEED = {
   default_lever_dispositions_2026_2031: {
     employee_401k_room: {
       status: 'closed' as const,
-      note: 'Employee 401(k) deferrals are already maximized against planned W-2 compensation; W-2 salaries are intentionally capped to avoid additional FICA taxes and protect the $229,000 IRMAA threshold.',
+      note: 'Employee 401(k) deferrals are already maximized against planned W-2 compensation; W-2 salaries are intentionally capped to avoid additional FICA taxes and protect the $231,000 IRMAA threshold.',
     },
   },
+  /** Default State Work-Day Override Log seed isolated to My Profile (every eligible day defaults to WA) */
+  default_state_workday_log: {
+    default_state: 'WA',
+    use_us_federal_holidays: true,
+    custom_holidays: [],
+    excluded_federal_holidays: [],
+    overrides: [],
+  },
 } as const;
+
+export function createDefaultSeedWorkDayLog(): StateWorkDayLogConfig {
+  return {
+    default_state: DEFAULT_PROFILE_SEED.default_state_workday_log.default_state,
+    use_us_federal_holidays: DEFAULT_PROFILE_SEED.default_state_workday_log.use_us_federal_holidays,
+    custom_holidays: [],
+    excluded_federal_holidays: [],
+    overrides: [],
+  };
+}
 
 /**
  * Returns a fresh clone of the default seed lever dispositions for OSS forecast years 2026–2031.
@@ -475,6 +494,13 @@ export function sanitizeDemoBaselineState(
     multi_state_active: options.modules.multi_state_active,
     has_stock_basis: options.modules.has_stock_basis,
     entity_type: entityType,
+    state_workday_log: {
+      default_state: 'WA',
+      use_us_federal_holidays: true,
+      custom_holidays: [],
+      excluded_federal_holidays: [],
+      overrides: [],
+    },
   };
 
   const replaceIdentityText = (text: string): string => {
@@ -1199,6 +1225,53 @@ export function createTestPersonaPlannerState(allScheduleItemIds: string[]): Pla
         2029: { CA: 65, AZ: 35 },
       },
     },
+    state_workday_log: {
+      default_state: 'WA',
+      use_us_federal_holidays: true,
+      custom_holidays: [],
+      excluded_federal_holidays: [],
+      overrides: [
+        {
+          id: 'sample-wd-1',
+          spouse: 'primary',
+          location_code: 'CA',
+          label: 'CA On-Site Client Engagement',
+          start_date: '2026-01-12',
+          end_date: '2026-01-16',
+          include_start_date: true,
+          exclude_end_minus_1: true,
+          exclude_weekends: true,
+          exclude_holidays: true,
+          note: 'Synthetic showcase range — return flight Friday excluded via End - 1d',
+        },
+        {
+          id: 'sample-wd-2',
+          spouse: 'primary',
+          location_code: 'HI',
+          label: 'HI Away Window',
+          start_date: '2026-02-13',
+          end_date: '2026-02-21',
+          include_start_date: true,
+          exclude_end_minus_1: false,
+          exclude_weekends: true,
+          exclude_holidays: true,
+          note: 'Spans Presidents Day (excluded as federal holiday)',
+        },
+        {
+          id: 'sample-wd-3',
+          spouse: 'spouse',
+          location_code: 'CA',
+          label: 'CA Advisory Site Visit',
+          start_date: '2026-03-09',
+          end_date: '2026-03-13',
+          include_start_date: true,
+          exclude_end_minus_1: true,
+          exclude_weekends: true,
+          exclude_holidays: true,
+          note: 'Synthetic showcase range for Spouse B',
+        },
+      ],
+    },
     workspace_profile_kind: 'test_persona',
     deduction_method: 'standard',
     custom_itemized_deduction: 30000,
@@ -1296,6 +1369,13 @@ export function createBlankUserPlannerState(allScheduleItemIds: string[]): Plann
     state_revenue_apportionment: {
       default_split: {},
       year_overrides: {},
+    },
+    state_workday_log: {
+      default_state: 'WA',
+      use_us_federal_holidays: true,
+      custom_holidays: [],
+      excluded_federal_holidays: [],
+      overrides: [],
     },
     workspace_profile_kind: 'blank',
     deduction_method: 'standard',

@@ -94,6 +94,52 @@ export interface DbpActuarialConfig {
   valuation_interest_rate: number;
 }
 
+export type WorkDaySpouseKey = 'primary' | 'spouse';
+
+export interface StateWorkDayOverrideEntry {
+  id: string;
+  /** Which taxpayer this override applies to ('primary' or 'spouse') */
+  spouse: WorkDaySpouseKey;
+  /** 2-letter US state or away location code (e.g., 'CA', 'HI', 'AZ', 'AWAY') */
+  location_code: string;
+  /** Optional short trip/work label (e.g., 'CA Client Work', 'HI Away Window') */
+  label?: string;
+  /** Range start date in YYYY-MM-DD */
+  start_date: string;
+  /** Range end date in YYYY-MM-DD */
+  end_date: string;
+  /** Keep start_date included unless explicitly toggled off (default: true) */
+  include_start_date: boolean;
+  /** When true, subtracts 1 day from end_date (effective end = end_date - 1 day) */
+  exclude_end_minus_1: boolean;
+  /** Exclude Saturdays and Sundays (default: true) */
+  exclude_weekends: boolean;
+  /** Exclude configured holidays (default: true) */
+  exclude_holidays: boolean;
+  /** Optional CPA documentation note */
+  note?: string;
+}
+
+export interface WorkDayHolidayItem {
+  /** YYYY-MM-DD date string */
+  date: string;
+  /** Human-readable holiday name */
+  name: string;
+}
+
+export interface StateWorkDayLogConfig {
+  /** Default base state for every eligible work day not overridden (default: 'WA') */
+  default_state: string;
+  /** Automatically apply standard observed US Federal holidays per year (default: true) */
+  use_us_federal_holidays: boolean;
+  /** Optional additional custom holidays configured for this profile */
+  custom_holidays?: WorkDayHolidayItem[];
+  /** Optional YYYY-MM-DD federal holiday dates excluded for this profile */
+  excluded_federal_holidays?: string[];
+  /** Repeatable per-spouse away/work override ranges stored strictly in profile data */
+  overrides: StateWorkDayOverrideEntry[];
+}
+
 export interface SetupConfig {
   filing_status: FilingStatus;
   primary_name: string;
@@ -112,6 +158,8 @@ export interface SetupConfig {
   secondary_state?: string;
   /** Dynamic Setup-driven state revenue apportionment splits for forecast years */
   state_revenue_apportionment?: StateRevenueApportionmentConfig;
+  /** Profile-isolated State Work-Day Override Log (informational CPA schedule; does not alter tax or revenue apportionment math) */
+  state_workday_log?: StateWorkDayLogConfig;
   /** Internal profile archetype tag for isolated reference-only features */
   workspace_profile_kind?: 'default' | 'test_persona' | 'blank' | 'custom';
   deduction_method: DeductionMethod;
@@ -711,6 +759,44 @@ export interface CadenceStreamOverride {
   manual_remaining?: number;
 }
 
+export type GlImportProposalKey = PnlLineId | 'member_draws' | 'capital_contributions';
+
+export type GlImportProposalStatus = 'pending' | 'accepted' | 'kept';
+
+export interface GlImportLineProposal {
+  key: GlImportProposalKey;
+  /** Prior YTD actuals before this GL import */
+  prior_ytd: number;
+  /** Newly imported YTD actuals */
+  new_ytd: number;
+  /** new_ytd - prior_ytd */
+  ytd_delta: number;
+  /** Preserved full-year projection carried forward from prior baseline */
+  prior_projected: number;
+  /** Newly suggested remaining forecast derived from the updated GL */
+  suggested_remaining: number;
+  /** Newly suggested full-year projection (new_ytd + suggested_remaining) */
+  suggested_projected: number;
+  /** suggested_projected - prior_projected */
+  projection_delta: number;
+  status: GlImportProposalStatus;
+  /** Optional ISO timestamp when this accepted line was pushed to the 7-Year Horizon */
+  pushed_to_horizon_at?: string;
+}
+
+export interface GlImportReviewState {
+  imported_at: string;
+  source_label: string;
+  as_of_date: string;
+  projection_year: number;
+  /** Only lines whose YTD actuals changed AND have a new projection delta are flagged */
+  proposals: Partial<Record<GlImportProposalKey, GlImportLineProposal>>;
+  /** Count of lines where YTD actuals changed (even if full-year projection happened to match) */
+  changed_actuals_count: number;
+  /** Count of lines whose YTD actuals were unchanged and kept quiet */
+  unchanged_line_count: number;
+}
+
 export interface CadenceForecasterState {
   projection_year: number;
   source_label: string;
@@ -734,6 +820,8 @@ export interface CadenceForecasterState {
   balance_sheet: BalanceSheetProjectionInputs;
   /** Per-tax-year net capital contributions parsed from imported GL/ledger equity entries */
   capital_contributions_added?: Record<number, number>;
+  /** Non-destructive GL import review proposals for lines whose actuals changed from prior baseline */
+  gl_import_review?: GlImportReviewState | null;
   /** Optional expected QBO reconciliation benchmarks */
   qbo_expected?: {
     revenue: number;

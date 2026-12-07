@@ -9,6 +9,7 @@ import {
 import { resolveIrmaaThresholdForYear } from './irmaa';
 import { resolveStatutory401kLimits } from './taxEngine';
 import {
+  evaluatePreFraSsSuspensionForYear,
   formatMarginalBracketSummary,
   formatRothIraGuardrailSummary,
 } from '../utils/personTax';
@@ -558,6 +559,12 @@ export const MASTER_SCHEDULE_CATALOG: ScheduleLineItem[] = [
           filedRef = `Ann ${formatCompactCurrency(paidAnn)}/yr`;
         }
       }
+      const preFraWarning = evaluatePreFraSsSuspensionForYear(
+        setup.primary_profile,
+        c.tax_year,
+        mode === 'suspended',
+        setup.primary_birth_year
+      );
       return {
         display: formatCurrency(val),
         numericValue: val,
@@ -566,6 +573,13 @@ export const MASTER_SCHEDULE_CATALOG: ScheduleLineItem[] = [
         subLabel,
         filedRef,
         detailTooltip: breakdown?.formula_summary,
+        secondaryBadge: preFraWarning.showWarning
+          ? {
+              text: preFraWarning.badgeText,
+              tone: 'warning',
+              tooltip: preFraWarning.tooltipText,
+            }
+          : undefined,
         subTone:
           mode === 'suspended'
             ? 'accent'
@@ -623,6 +637,15 @@ export const MASTER_SCHEDULE_CATALOG: ScheduleLineItem[] = [
           filedRef = `Ann ${formatCompactCurrency(paidAnn)}/yr`;
         }
       }
+      const preFraWarning =
+        setup.filing_status === 'married_filing_jointly'
+          ? evaluatePreFraSsSuspensionForYear(
+              setup.spouse_profile,
+              c.tax_year,
+              mode === 'suspended',
+              setup.spouse_birth_year
+            )
+          : null;
       return {
         display:
           setup.filing_status === 'married_filing_jointly' ? formatCurrency(val) : '—',
@@ -635,6 +658,13 @@ export const MASTER_SCHEDULE_CATALOG: ScheduleLineItem[] = [
           setup.filing_status === 'married_filing_jointly'
             ? breakdown?.formula_summary
             : undefined,
+        secondaryBadge: preFraWarning?.showWarning
+          ? {
+              text: preFraWarning.badgeText,
+              tone: 'warning',
+              tooltip: preFraWarning.tooltipText,
+            }
+          : undefined,
         subTone:
           mode === 'suspended'
             ? 'accent'

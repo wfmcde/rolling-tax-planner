@@ -825,13 +825,16 @@ export const Form1040View: React.FC<Form1040ViewProps> = ({
             const isProxyLookback = lookbackYear < setup.anchor_actuals_year;
 
             return (
-              <div className="pt-3 border-t border-slate-200 space-y-2.5 text-xs">
+              <div
+                data-pdf-section="medicare-irmaa"
+                className="pt-3 border-t border-slate-200 space-y-2.5 text-xs print-card-avoid-break"
+              >
                 <div className="flex items-start justify-between gap-3">
-                  <div>
-                    <div className="font-semibold text-slate-800">
+                  <div className="min-w-0">
+                    <div className="font-semibold text-slate-800" data-pdf-medicare-title="true">
                       Medicare &amp; IRMAA — {covYear} Coverage Year
                     </div>
-                    <div className="text-[11px] text-slate-500 mt-0.5">
+                    <div className="text-[11px] text-slate-500 mt-0.5" data-pdf-medicare-lookback="true">
                       Tests <span className="font-mono font-medium text-slate-700">{lookbackYear} MAGI</span>
                       {isProxyLookback ? ' (proxy)' : ''}:{' '}
                       <span className="font-mono font-medium text-slate-800">
@@ -841,7 +844,10 @@ export const Form1040View: React.FC<Form1040ViewProps> = ({
                       <span className="font-medium text-slate-700">{comp.form_1040_out.irmaa_tier}</span>
                     </div>
                   </div>
-                  <div className="font-mono tabular-nums font-semibold text-slate-900 shrink-0">
+                  <div
+                    className="font-mono tabular-nums font-semibold text-slate-900 shrink-0 whitespace-nowrap"
+                    data-pdf-medicare-surcharge="true"
+                  >
                     {comp.form_1040_out.irmaa_annual_surcharge > 0
                       ? `+${formatCurrency(comp.form_1040_out.irmaa_annual_surcharge)}/yr`
                       : '$0/yr'}
@@ -895,7 +901,7 @@ export const Form1040View: React.FC<Form1040ViewProps> = ({
                           onClick={() =>
                             onUpdateSetup(setIrmaaThresholdOverride(setup, covYear, null))
                           }
-                          className="inline-flex items-center gap-0.5 text-[11px] font-medium text-teal-800 hover:text-teal-950 hover:underline whitespace-nowrap"
+                          className="no-print-screen inline-flex items-center gap-0.5 text-[11px] font-medium text-teal-800 hover:text-teal-950 hover:underline whitespace-nowrap"
                           title={`Reset ${covYear} threshold to formula (${formatCurrency(resolvedCov.formulaThreshold)})`}
                         >
                           <RotateCcw className="w-3 h-3" />
@@ -904,7 +910,10 @@ export const Form1040View: React.FC<Form1040ViewProps> = ({
                       )}
                     </div>
                   </div>
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+                  <div
+                    className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500"
+                    data-pdf-medicare-future="true"
+                  >
                     <span>
                       {resolvedCov.isOverridden
                         ? `Manual Override (Formula: ${formatCurrency(resolvedCov.formulaThreshold)})`
@@ -927,11 +936,14 @@ export const Form1040View: React.FC<Form1040ViewProps> = ({
                 {(setup.primary_profile?.medicare.enrolled ||
                   (setup.filing_status === 'married_filing_jointly' &&
                     setup.spouse_profile?.medicare.enrolled)) && (
-                  <div className="grid grid-cols-1 gap-1 pt-0.5 text-[11px] font-mono tabular-nums text-slate-600">
+                  <div className="flex flex-col gap-1.5 pt-1 pb-1 text-[11px] font-mono tabular-nums text-slate-600">
                     {setup.primary_profile?.medicare.enrolled && (
-                      <div className="flex justify-between">
+                      <div
+                        data-pdf-medicare-row="true"
+                        className="flex items-baseline justify-between gap-3 leading-snug"
+                      >
                         <span>Primary Enrolled (Base / IRMAA)</span>
-                        <span>
+                        <span className="whitespace-nowrap shrink-0">
                           {formatCurrency(comp.form_1040_out.primary_medicare_base_annual)} / +
                           {formatCurrency(comp.form_1040_out.primary_irmaa_surcharge)}
                         </span>
@@ -939,9 +951,12 @@ export const Form1040View: React.FC<Form1040ViewProps> = ({
                     )}
                     {setup.filing_status === 'married_filing_jointly' &&
                       setup.spouse_profile?.medicare.enrolled && (
-                        <div className="flex justify-between">
+                        <div
+                          data-pdf-medicare-row="true"
+                          className="flex items-baseline justify-between gap-3 leading-snug"
+                        >
                           <span>Spouse Enrolled (Base / IRMAA)</span>
-                          <span>
+                          <span className="whitespace-nowrap shrink-0">
                             {formatCurrency(comp.form_1040_out.spouse_medicare_base_annual)} / +
                             {formatCurrency(comp.form_1040_out.spouse_irmaa_surcharge)}
                           </span>
@@ -971,39 +986,43 @@ export const Form1040View: React.FC<Form1040ViewProps> = ({
                 : 'bg-emerald-50 border-emerald-200 text-emerald-800';
             return (
               <div
-                className="pt-3 border-t border-slate-200 space-y-1.5 text-xs"
+                data-pdf-section="roth-guardrail"
+                data-pdf-tone={rothSummary.badgeTone}
+                className="mt-3 pt-3.5 border-t border-slate-200 space-y-2 text-xs print-card-avoid-break"
                 title={rothSummary.detailTooltip}
               >
-                <div className="flex items-start justify-between gap-3">
-                  <div>
-                    <div className="font-semibold text-slate-800">
-                      Roth IRA MAGI Phase-Out Guardrail ({yr.tax_year})
-                    </div>
-                    <div className="text-[11px] text-slate-500 mt-0.5">
-                      MAGI{' '}
-                      <span className="font-mono font-medium text-slate-800">
-                        {formatCurrency(currentMagi)}
-                      </span>{' '}
-                      vs.{' '}
-                      <span className="font-mono font-medium text-slate-700">
-                        {formatCurrency(comp.form_1040_out.roth_ira_phaseout_start)}–
-                        {formatCurrency(comp.form_1040_out.roth_ira_phaseout_end)}
-                      </span>{' '}
-                      · W-2/SE Box 1:{' '}
-                      <span className="font-mono font-medium text-slate-700">
-                        {formatCurrency(comp.form_1040_out.roth_ira_earned_income)}
-                      </span>
-                    </div>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="font-semibold text-slate-800" data-pdf-roth-title="true">
+                    Roth IRA MAGI Phase-Out Guardrail ({yr.tax_year})
                   </div>
                   <span
+                    data-pdf-roth-badge="true"
                     className={`inline-flex items-center px-2 py-0.5 rounded border text-[10.5px] font-mono font-semibold whitespace-nowrap shrink-0 ${toneClass}`}
                   >
                     {rothSummary.badgeText}
                   </span>
                 </div>
-                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600">
+                <div className="text-[11px] text-slate-500 leading-relaxed" data-pdf-roth-detail="true">
+                  MAGI{' '}
+                  <span className="font-mono font-medium text-slate-800">
+                    {formatCurrency(currentMagi)}
+                  </span>{' '}
+                  vs.{' '}
+                  <span className="font-mono font-medium text-slate-700">
+                    {formatCurrency(comp.form_1040_out.roth_ira_phaseout_start)}–
+                    {formatCurrency(comp.form_1040_out.roth_ira_phaseout_end)}
+                  </span>{' '}
+                  · W-2/SE Box 1:{' '}
+                  <span className="font-mono font-medium text-slate-700">
+                    {formatCurrency(comp.form_1040_out.roth_ira_earned_income)}
+                  </span>
+                </div>
+                <div
+                  className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600"
+                  data-pdf-roth-allowable="true"
+                >
                   <span>{rothSummary.statusHeading}</span>
-                  <span className="font-mono tabular-nums font-medium text-slate-800">
+                  <span className="font-mono tabular-nums font-medium text-slate-800 whitespace-nowrap">
                     Allowable: {formatCurrency(comp.form_1040_out.roth_ira_allowable_total)} /{' '}
                     {formatCurrency(comp.form_1040_out.roth_ira_statutory_max_total)} max
                   </span>

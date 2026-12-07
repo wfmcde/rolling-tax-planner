@@ -1,9 +1,12 @@
 import React from 'react';
+import { AlertTriangle } from 'lucide-react';
 import type { PersonMedicareConfig, PersonProfile, PersonSocialSecurityConfig } from '../types/tax';
 import {
   MONTH_LONG_NAMES,
   MONTH_SHORT_NAMES,
+  PRE_FRA_SS_SUSPENSION_BUTTON_HINT,
   calculateFraInfo,
+  evaluatePreFraSsSuspensionForProfile,
   formatReadableDate,
   getAgeInTaxYear,
   getPersonBirthMonth,
@@ -122,6 +125,7 @@ export const PersonProfileCard: React.FC<PersonProfileCardProps> = ({
     : effectiveSuspendStart + Math.max(1, (ss.resume_age || 70) - 67);
   const suspendedYears = Math.max(0, effectiveResumeYear - effectiveSuspendStart);
   const drcBoostPct = Math.round(Math.min(3, suspendedYears) * 8);
+  const preFraWarning = evaluatePreFraSsSuspensionForProfile(profile, anchorYear);
 
   const anyMedEntered =
     med.part_a_monthly !== null ||
@@ -300,7 +304,10 @@ export const PersonProfileCard: React.FC<PersonProfileCardProps> = ({
               </div>
             </div>
 
-            <label className="flex items-start gap-2 cursor-pointer">
+            <label
+              className="flex items-start gap-2 cursor-pointer"
+              title={PRE_FRA_SS_SUSPENSION_BUTTON_HINT}
+            >
               <input
                 type="checkbox"
                 checked={ss.suspend_fra_to_70}
@@ -331,7 +338,7 @@ export const PersonProfileCard: React.FC<PersonProfileCardProps> = ({
                   <label className="text-xs font-medium text-slate-700">Suspend Start Year</label>
                   <input
                     type="number"
-                    min={fra ? fra.fraYear : 2025}
+                    min={anchorYear}
                     max={2040}
                     step={1}
                     value={ss.suspend_start_year ?? (fra ? fra.fraYear : anchorYear + 1)}
@@ -354,6 +361,29 @@ export const PersonProfileCard: React.FC<PersonProfileCardProps> = ({
                     <option value={70}>Age 70 (Max DRC)</option>
                   </select>
                 </div>
+                {preFraWarning.showWarning && (
+                  <div
+                    role="note"
+                    className="col-span-2 flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50/90 px-2.5 py-2 text-[11px] text-amber-950 leading-snug print-card-avoid-break"
+                  >
+                    <AlertTriangle
+                      className="w-3.5 h-3.5 text-amber-700 shrink-0 mt-0.5"
+                      aria-hidden="true"
+                    />
+                    <div>
+                      <div className="flex flex-wrap items-center gap-1.5 font-semibold text-amber-900">
+                        <span>Before Full Retirement Age (Age {preFraWarning.fraAge})</span>
+                        <span className="inline-block rounded border border-amber-300 bg-amber-100/80 px-1 py-0 text-[10px] font-mono font-semibold text-amber-900">
+                          {preFraWarning.badgeText}
+                          {preFraWarning.ageAtSuspension !== null
+                            ? ` · Age ${preFraWarning.ageAtSuspension}`
+                            : ''}
+                        </span>
+                      </div>
+                      <p className="mt-0.5 text-amber-900/90">{preFraWarning.noteText}</p>
+                    </div>
+                  </div>
+                )}
                 <div className="col-span-2 text-[11px] font-mono text-teal-800 leading-snug">
                   {suspendedYears > 0
                     ? `FRA ${effectiveSuspendStart} (${birthMonthShort}): ${fraPreSuspMonths} mos pre-susp · Resumes ${effectiveResumeYear} (${birthMonthShort}) for ${age70ResumeMonths} mos at +${drcBoostPct}% DRC (+2/3%/mo) + compounded annual COLAs`

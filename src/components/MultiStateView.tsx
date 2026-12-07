@@ -9,8 +9,14 @@ import type {
 } from '../types/tax';
 import { STATE_TAX_RULES } from '../engine/taxEngine';
 import { formatCurrency } from '../utils/format';
-import { ALL_US_STATE_OPTIONS, getStateFullName } from '../utils/setupHelpers';
+import {
+  ALL_US_STATE_OPTIONS,
+  formatPartYearDateWindow,
+  formatStateReturnTypeLabel,
+  getStateFullName,
+} from '../utils/setupHelpers';
 import { NumericField } from './NumericField';
+import { StateWorkDayLogPanel } from './StateWorkDayLogPanel';
 
 interface MultiStateViewProps {
   setup: SetupConfig;
@@ -43,9 +49,23 @@ export const MultiStateView: React.FC<MultiStateViewProps> = ({
       onUpdateSetup({ ...setup, has_pte: true });
     }
     onUpdateYear(yr.tax_year, (prev) => {
-      const nextFilings = prev.state_filings.map((sf, idx) =>
-        idx === index ? { ...sf, ...patch } : sf
-      );
+      const nextFilings = prev.state_filings.map((sf, idx) => {
+        if (idx !== index) return sf;
+        const merged: StateFilingInputs = { ...sf, ...patch };
+        if (
+          patch.state_code !== undefined ||
+          patch.residency_status !== undefined ||
+          patch.residency_start_date !== undefined ||
+          patch.residency_end_date !== undefined
+        ) {
+          merged.state_return_type = formatStateReturnTypeLabel(
+            merged,
+            prev.tax_year,
+            setup.has_scorp
+          );
+        }
+        return merged;
+      });
       const nextSourcing = nextFilings.map((sf) => ({
         state_code: sf.state_code,
         apportionment_percent: Math.round(sf.state_apportionment_factor * 100),
@@ -184,7 +204,9 @@ export const MultiStateView: React.FC<MultiStateViewProps> = ({
                   <h2 className="text-sm font-semibold text-slate-900">
                     {rule?.name ?? getStateFullName(sf.state_code)} ({sf.state_code})
                   </h2>
-                  <p className="text-xs text-slate-500 mt-0.5">{sf.state_return_type}</p>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    {formatStateReturnTypeLabel(sf, yr.tax_year, setup.has_scorp)}
+                  </p>
                 </div>
                 {!isLocked && yr.state_filings.length > 1 && (
                   <button
@@ -389,6 +411,13 @@ export const MultiStateView: React.FC<MultiStateViewProps> = ({
         })}
       </div>
 
+      {/* State Work-Day Override Log (Informational CPA Documentation) */}
+      <StateWorkDayLogPanel
+        setup={setup}
+        selectedYear={yr.tax_year}
+        onUpdateSetup={onUpdateSetup}
+      />
+
       {/* Seven-Year Multi-State Summary Matrix */}
       <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
         <div className="px-5 py-3.5 border-b border-slate-200">
@@ -397,18 +426,32 @@ export const MultiStateView: React.FC<MultiStateViewProps> = ({
           </h2>
         </div>
         <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse text-xs min-w-[700px]">
+          <table
+            data-pdf-table="multistate-matrix"
+            className="w-full text-left border-collapse text-xs min-w-[700px] print:min-w-0"
+          >
             <thead>
               <tr className="bg-slate-50 border-b border-slate-200 text-slate-600">
-                <th className="py-2.5 px-4 font-medium">Tax Year</th>
-                <th className="py-2.5 px-3 font-medium">Active Jurisdictions &amp; Residency</th>
-                <th className="py-2.5 px-3 text-right font-medium">PTE Paid</th>
-                <th className="py-2.5 px-3 text-right font-medium">OSTC Claimed</th>
-                <th className="py-2.5 px-4 text-right font-medium">Total State Tax</th>
+                <th className="py-2.5 px-4 font-medium w-[10%] whitespace-nowrap print-nowrap">
+                  Tax Year
+                </th>
+                <th className="py-2.5 px-3 font-medium w-[47%]">
+                  Active Jurisdictions &amp; Residency
+                </th>
+                <th className="py-2.5 px-3 text-right font-medium w-[13%] whitespace-nowrap print-nowrap">
+                  PTE Paid
+                </th>
+                <th className="py-2.5 px-3 text-right font-medium w-[14%] whitespace-nowrap print-nowrap">
+                  OSTC Claimed
+                </th>
+                <th className="py-2.5 px-4 text-right font-medium w-[16%] whitespace-nowrap print-nowrap">
+                  State Total Tax
+                </th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {computed.map((c) => {
+                const yearRec = years.find((y) => y.tax_year === c.tax_year);
                 const ostcTotal = c.state_filings_out.reduce(
                   (s, sf) => s + sf.credit_for_taxes_paid_to_other_states,
                   0
@@ -421,26 +464,40 @@ export const MultiStateView: React.FC<MultiStateViewProps> = ({
                       c.tax_year === yr.tax_year ? 'bg-teal-50/40' : ''
                     }`}
                   >
-                    <td className="py-2.5 px-4 font-mono font-semibold text-slate-900">
+                    <td className="py-2.5 px-4 font-mono font-semibold text-slate-900 whitespace-nowrap print-nowrap">
                       {c.tax_year}
                     </td>
                     <td className="py-2.5 px-3 text-slate-700">
                       {c.state_filings_out
-                        .map(
-                          (sf) =>
-                            `${sf.state_code} (${sf.residency_status.replace(/_/g, ' ')}, ${Math.round(
-                              sf.state_apportionment_factor * 100
-                            )}%)`
-                        )
+                        .map((sf, sfIdx) => {
+                          const inputSf =
+                            yearRec?.state_filings[sfIdx] ??
+                            yearRec?.state_filings.find((f) => f.state_code === sf.state_code);
+                          const partYearWin =
+                            sf.residency_status === 'part_year_resident' && inputSf
+                              ? formatPartYearDateWindow(
+                                  inputSf.residency_start_date,
+                                  inputSf.residency_end_date,
+                                  c.tax_year
+                                )
+                              : '';
+                          const statusLabel =
+                            sf.residency_status === 'part_year_resident' && partYearWin
+                              ? `part-year ${partYearWin}`
+                              : sf.residency_status.replace(/_/g, ' ');
+                          return `${sf.state_code} (${statusLabel}, ${Math.round(
+                            sf.state_apportionment_factor * 100
+                          )}%)`;
+                        })
                         .join(' · ')}
                     </td>
-                    <td className="py-2.5 px-3 text-right font-mono tabular-nums">
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap print-nowrap">
                       {formatCurrency(c.scorp_out.pte_tax_paid_total)}
                     </td>
-                    <td className="py-2.5 px-3 text-right font-mono tabular-nums text-emerald-700">
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums text-emerald-700 whitespace-nowrap print-nowrap">
                       {formatCurrency(ostcTotal)}
                     </td>
-                    <td className="py-2.5 px-4 text-right font-mono tabular-nums font-semibold text-slate-900">
+                    <td className="py-2.5 px-4 text-right font-mono tabular-nums font-semibold text-slate-900 whitespace-nowrap print-nowrap">
                       {formatCurrency(c.total_state_tax)}
                     </td>
                   </tr>

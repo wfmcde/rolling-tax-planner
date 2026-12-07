@@ -809,3 +809,91 @@ export function syncPersonSsProfileFromYears(
   };
 }
 
+export const PRE_FRA_SS_SUSPENSION_FRA_AGE = 67;
+export const PRE_FRA_SS_SUSPENSION_BADGE = 'Pre-FRA (<67)';
+export const PRE_FRA_SS_SUSPENSION_BUTTON_HINT =
+  'Voluntary Social Security suspension is only available starting at Full Retirement Age (age 67). Undoing an earlier claim within 12 months requires a formal withdrawal and full repayment.';
+export const PRE_FRA_SS_SUSPENSION_NOTE =
+  'Voluntary Social Security suspension is only available starting at Full Retirement Age (age 67). Undoing an earlier claim within 12 months requires a formal SSA withdrawal (Form SSA-521) and full repayment of benefits received. Projection math is unchanged.';
+
+export interface PreFraSsSuspensionWarning {
+  showWarning: boolean;
+  ageAtSuspension: number | null;
+  fraAge: number;
+  badgeText: string;
+  tooltipText: string;
+  noteText: string;
+}
+
+/**
+ * Pure informational check for whether Social Security suspension is modeled
+ * on a tax year before Full Retirement Age (age 67). Never alters calculations.
+ */
+export function evaluatePreFraSsSuspensionForYear(
+  profile: PersonProfile | undefined,
+  taxYear: number,
+  isSuspended: boolean,
+  fallbackBirthYear?: number | null
+): PreFraSsSuspensionWarning {
+  const dob = profile ? profile.birth_date : undefined;
+  const fallback = profile ? null : (fallbackBirthYear ?? null);
+  const ageAtSuspension = getAgeInTaxYear(dob, taxYear, fallback);
+  const showWarning = Boolean(
+    isSuspended &&
+      ageAtSuspension !== null &&
+      ageAtSuspension < PRE_FRA_SS_SUSPENSION_FRA_AGE
+  );
+
+  return {
+    showWarning,
+    ageAtSuspension,
+    fraAge: PRE_FRA_SS_SUSPENSION_FRA_AGE,
+    badgeText: PRE_FRA_SS_SUSPENSION_BADGE,
+    tooltipText: PRE_FRA_SS_SUSPENSION_NOTE,
+    noteText: PRE_FRA_SS_SUSPENSION_NOTE,
+  };
+}
+
+/**
+ * Pure informational check for whether a PersonProfile's voluntary suspension
+ * start year is set before Full Retirement Age (age 67). Never alters calculations.
+ */
+export function evaluatePreFraSsSuspensionForProfile(
+  profile: PersonProfile | undefined,
+  anchorYear: number,
+  fallbackBirthYear?: number | null
+): PreFraSsSuspensionWarning {
+  const ss = profile?.social_security;
+  if (!profile || !ss?.receiving || !ss?.suspend_fra_to_70) {
+    return {
+      showWarning: false,
+      ageAtSuspension: null,
+      fraAge: PRE_FRA_SS_SUSPENSION_FRA_AGE,
+      badgeText: PRE_FRA_SS_SUSPENSION_BADGE,
+      tooltipText: PRE_FRA_SS_SUSPENSION_NOTE,
+      noteText: PRE_FRA_SS_SUSPENSION_NOTE,
+    };
+  }
+
+  const fra = calculateFraInfo(profile.birth_date);
+  const effectiveSuspendStart =
+    ss.suspend_start_year ?? (fra ? fra.fraYear : anchorYear + 1);
+  const ageAtSuspension = getAgeInTaxYear(
+    profile.birth_date,
+    effectiveSuspendStart,
+    profile.birth_date.trim() === '' ? null : (fallbackBirthYear ?? null)
+  );
+  const showWarning = Boolean(
+    ageAtSuspension !== null &&
+      ageAtSuspension < PRE_FRA_SS_SUSPENSION_FRA_AGE
+  );
+
+  return {
+    showWarning,
+    ageAtSuspension,
+    fraAge: PRE_FRA_SS_SUSPENSION_FRA_AGE,
+    badgeText: PRE_FRA_SS_SUSPENSION_BADGE,
+    tooltipText: PRE_FRA_SS_SUSPENSION_NOTE,
+    noteText: PRE_FRA_SS_SUSPENSION_NOTE,
+  };
+}
