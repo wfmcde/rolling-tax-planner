@@ -684,7 +684,7 @@ export const MASTER_SCHEDULE_CATALOG: ScheduleLineItem[] = [
     label: 'S-Corp Operating Expenses',
     code: 'effective_operating_expenses',
     description:
-      'Non-payroll, non-retirement S-Corp operating expenses (excludes W-2 wages, employer payroll taxes, >2% SEHI, DBP, and employer 401(k)). Unlocked future forecast years auto-scale proportionally with Gross Revenue unless switched to Fixed mode or manually overridden per year.',
+      'Non-payroll, non-retirement S-Corp operating expenses (excludes W-2 wages, employer payroll taxes, >2% SEHI, DBP, and employer 401(k)). Unlocked future forecast years retain their existing dollar levels by default (Fixed mode) rather than auto-scaling down with lower revenue, unless switched to % Rev mode.',
     summable: true,
     editField: 'operating_expenses',
     computeCell: (c, _i, _all, setup) => {

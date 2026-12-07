@@ -229,7 +229,7 @@ export function buildDeterministicAuditFixtureProfile(): TaxProfileRecord {
       wage_growth_rate: 0.025,
       investment_growth_rate: 0.04,
       expense_ratio: 0.13,
-      opex_scaling_mode: 'revenue_proportional',
+      opex_scaling_mode: 'fixed_inflation',
     },
     irmaa_threshold_overrides: {},
   };

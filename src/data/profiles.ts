@@ -1414,7 +1414,7 @@ export function createBlankUserPlannerState(allScheduleItemIds: string[]): Plann
       wage_growth_rate: 0.025,
       investment_growth_rate: 0.035,
       expense_ratio: 0.2,
-      opex_scaling_mode: 'revenue_proportional',
+      opex_scaling_mode: 'fixed_inflation',
     },
     irmaa_threshold_overrides: {},
   };

@@ -251,7 +251,7 @@ export const SCorpView: React.FC<SCorpViewProps> = ({
             {(() => {
               const isFutureForecastYear = !isLocked && yr.tax_year > setup.current_tax_year;
               const isProportionalMode =
-                (setup.assumptions.opex_scaling_mode ?? 'revenue_proportional') ===
+                (setup.assumptions.opex_scaling_mode ?? 'fixed_inflation') ===
                 'revenue_proportional';
               const ratioPct = Number(((setup.assumptions.expense_ratio ?? 0.2) * 100).toFixed(1));
               const isScaled = comp.scorp_out.operating_expenses_is_scaled;
@@ -286,7 +286,7 @@ export const SCorpView: React.FC<SCorpViewProps> = ({
                         ? `Auto-scaled at ${ratioPct}% of ${yr.tax_year} gross receipts`
                         : yr.tax_year <= setup.current_tax_year
                         ? `${yr.tax_year} baseline operating expenses`
-                        : 'Fixed / inflation-indexed mode'
+                        : 'Fixed dollar level (does not auto-scale with revenue)'
                     }
                   />
                   {isOverridden && (

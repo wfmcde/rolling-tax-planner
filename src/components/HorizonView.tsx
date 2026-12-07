@@ -743,7 +743,7 @@ export const HorizonView: React.FC<HorizonViewProps> = ({
         case 'operating_expenses': {
           const isFutureForecastYear = taxYear > setup.current_tax_year;
           const isProportionalMode =
-            (setup.assumptions.opex_scaling_mode ?? 'revenue_proportional') ===
+            (setup.assumptions.opex_scaling_mode ?? 'fixed_inflation') ===
             'revenue_proportional';
           if (isFutureForecastYear && isProportionalMode) {
             return {
@@ -1971,7 +1971,7 @@ export const HorizonView: React.FC<HorizonViewProps> = ({
                                 )}
                             {row.id === 'scorp_operating_expenses' && setup.has_scorp && (() => {
                               const opexMode =
-                                setup.assumptions.opex_scaling_mode ?? 'revenue_proportional';
+                                setup.assumptions.opex_scaling_mode ?? 'fixed_inflation';
                               const ratioPct = Number(
                                 ((setup.assumptions.expense_ratio ?? 0.2) * 100).toFixed(1)
                               );
@@ -1987,8 +1987,8 @@ export const HorizonView: React.FC<HorizonViewProps> = ({
                                   >
                                     {(
                                       [
-                                        { id: 'revenue_proportional', label: '% Rev' },
                                         { id: 'fixed_inflation', label: 'Fixed' },
+                                        { id: 'revenue_proportional', label: '% Rev' },
                                       ] as const
                                     ).map((opt) => {
                                       const active = opexMode === opt.id;
@@ -2002,6 +2002,7 @@ export const HorizonView: React.FC<HorizonViewProps> = ({
                                               assumptions: {
                                                 ...setup.assumptions,
                                                 opex_scaling_mode: opt.id,
+                                                opex_scaling_mode_user_set: true,
                                               },
                                             })
                                           }
@@ -2130,7 +2131,7 @@ export const HorizonView: React.FC<HorizonViewProps> = ({
                                                 (row.editField === 'operating_expenses' &&
                                                   c.tax_year > setup.current_tax_year &&
                                                   (setup.assumptions.opex_scaling_mode ??
-                                                    'revenue_proportional') === 'revenue_proportional')
+                                                    'fixed_inflation') === 'revenue_proportional')
                                               ? 'Click to enter dollar override (leave blank to reset to Setup formula)'
                                               : `Click to edit ${rowLabel} for ${c.tax_year}`
                                           }

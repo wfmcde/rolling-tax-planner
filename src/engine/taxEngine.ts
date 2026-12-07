@@ -1834,7 +1834,7 @@ export function calculateSixYearPlan(
             otherDed
         );
       } else {
-        const opexScalingMode = setup.assumptions.opex_scaling_mode ?? 'revenue_proportional';
+        const opexScalingMode = setup.assumptions.opex_scaling_mode ?? 'fixed_inflation';
         const clampedExpenseRatio = Math.min(
           1,
           Math.max(

@@ -1341,28 +1341,31 @@ export const SetupView: React.FC<SetupViewProps> = ({
                   Forecast Operating Expenses Scaling ({setup.current_tax_year + 1}+)
                 </label>
                 <select
-                  value={setup.assumptions.opex_scaling_mode ?? 'revenue_proportional'}
+                  value={setup.assumptions.opex_scaling_mode ?? 'fixed_inflation'}
                   onChange={(e) =>
                     onUpdateSetup({
                       ...setup,
                       assumptions: {
                         ...setup.assumptions,
                         opex_scaling_mode:
-                          e.target.value === 'fixed_inflation'
-                            ? 'fixed_inflation'
-                            : 'revenue_proportional',
+                          e.target.value === 'revenue_proportional'
+                            ? 'revenue_proportional'
+                            : 'fixed_inflation',
+                        opex_scaling_mode_user_set: true,
                       },
                     })
                   }
                   className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-teal-700 focus:outline-none"
                 >
+                  <option value="fixed_inflation">
+                    Fixed Dollar Level (Default — No Revenue Auto-Scaling)
+                  </option>
                   <option value="revenue_proportional">
                     Revenue-Proportional (% of Gross Receipts)
                   </option>
-                  <option value="fixed_inflation">Fixed / Inflation-Indexed</option>
                 </select>
                 <p className="text-[11px] text-slate-500 mt-1">
-                  Applies to unlocked future forecast years ({setup.current_tax_year + 1}+); prior actuals stay locked and per-year overrides take precedence.
+                  By default, non-tax operating expenses stay at their existing dollar levels across revenue changes in {setup.current_tax_year + 1}+ while taxes recalculate dynamically; switch to Revenue-Proportional only if you want expenses auto-scaled as % of revenue.
                 </p>
               </div>
               <NumericField
@@ -1374,7 +1377,7 @@ export const SetupView: React.FC<SetupViewProps> = ({
                 min={0}
                 max={100}
                 disabled={
-                  (setup.assumptions.opex_scaling_mode ?? 'revenue_proportional') !==
+                  (setup.assumptions.opex_scaling_mode ?? 'fixed_inflation') !==
                   'revenue_proportional'
                 }
                 onChange={(v) =>
@@ -1386,7 +1389,7 @@ export const SetupView: React.FC<SetupViewProps> = ({
                     },
                   })
                 }
-                helperText={`Scales unlocked ${setup.current_tax_year + 1}+ S-Corp Operating Expenses proportionally to projected revenue.`}
+                helperText={`Optional: scales unlocked ${setup.current_tax_year + 1}+ S-Corp Operating Expenses proportionally when Revenue-Proportional mode is selected.`}
               />
             </>
           )}

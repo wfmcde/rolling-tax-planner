@@ -550,7 +550,7 @@ export function applyTaxReductionScratchpadToYear(
   const nextOpex = Math.max(0, round0(currentEffectiveOpex + addedOpex));
   const isFutureForecastYear = yr.tax_year > setup.current_tax_year;
   const isProportionalMode =
-    (setup.assumptions.opex_scaling_mode ?? 'revenue_proportional') === 'revenue_proportional';
+    (setup.assumptions.opex_scaling_mode ?? 'fixed_inflation') === 'revenue_proportional';
 
   // Proportionally reduce gross receipts if billing deferral is tested
   const currCa = Math.max(0, yr.scorp_1120s.ca_revenue);

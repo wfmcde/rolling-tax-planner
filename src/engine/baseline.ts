@@ -96,7 +96,7 @@ export function projectNextYear(
     : nextRevenue > 0
     ? nextAzRevenue / nextRevenue
     : 0;
-  const opexScalingMode = setup.assumptions.opex_scaling_mode ?? 'revenue_proportional';
+  const opexScalingMode = setup.assumptions.opex_scaling_mode ?? 'fixed_inflation';
   const clampedExpenseRatio = Math.min(
     1,
     Math.max(
@@ -110,7 +110,7 @@ export function projectNextYear(
   const nextOpEx =
     nextTaxYear > setup.current_tax_year && opexScalingMode === 'revenue_proportional'
       ? round0(nextRevenue * clampedExpenseRatio)
-      : round0(prior.scorp_1120s.operating_expenses * (1 + inflation_rate));
+      : round0(prior.scorp_1120s.operating_expenses);
   const nextDebraW2 = round0(prior.scorp_1120s.debra_w2_wages * (1 + wage_growth_rate));
   const nextBillW2 = round0(prior.scorp_1120s.bill_w2_wages * (1 + wage_growth_rate));
   const nextOfficerW2 = nextDebraW2 + nextBillW2;
@@ -491,7 +491,7 @@ export function createInitialBaselineState(): PlannerState {
       wage_growth_rate: 0.025,
       investment_growth_rate: 0.035,
       expense_ratio: DEFAULT_PROFILE_SEED.default_expense_ratio,
-      opex_scaling_mode: 'revenue_proportional',
+      opex_scaling_mode: 'fixed_inflation',
     },
     irmaa_threshold_overrides: {},
   };
@@ -681,7 +681,8 @@ export function createInitialBaselineState(): PlannerState {
           operating_expenses:
             typeof preset.operating_expenses === 'number'
               ? preset.operating_expenses
-              : nextYearNum > setup.current_tax_year
+              : nextYearNum > setup.current_tax_year &&
+                setup.assumptions.opex_scaling_mode === 'revenue_proportional'
               ? round0(totalRev * setup.assumptions.expense_ratio)
               : projected.scorp_1120s.operating_expenses,
           operating_expenses_override: null,
@@ -1635,13 +1636,81 @@ export function normalizePlannerState(raw: PlannerState): PlannerState {
           ? Math.min(1, Math.max(0, raw.setup.assumptions.expense_ratio))
           : 0.2,
       opex_scaling_mode:
-        raw.setup.assumptions?.opex_scaling_mode === 'fixed_inflation'
-          ? 'fixed_inflation'
-          : 'revenue_proportional',
+        raw.setup.assumptions?.opex_scaling_mode === 'revenue_proportional' &&
+        raw.setup.assumptions?.opex_scaling_mode_user_set === true
+          ? 'revenue_proportional'
+          : 'fixed_inflation',
+      ...(raw.setup.assumptions?.opex_scaling_mode_user_set === true
+        ? { opex_scaling_mode_user_set: true }
+        : {}),
     },
     irmaa_threshold_overrides: irmaaThresholdOverrides,
     state_workday_log: sanitizeStateWorkDayLogConfig(raw.setup.state_workday_log),
   };
+
+  // One-time safe migration for legacy saved profiles that previously inherited the old
+  // 'revenue_proportional' default: restore previously auto-scaled future years (where no manual
+  // override or custom dollar value was entered) to the base-year existing dollar level so
+  // non-tax operating expenses stay intact across revenue changes (such as the 2030 step-down).
+  const migratedFromLegacyProportionalOpex =
+    raw.setup.assumptions?.opex_scaling_mode === 'revenue_proportional' &&
+    raw.setup.assumptions?.opex_scaling_mode_user_set !== true;
+
+  let opexMigratedYears = normalizedYears;
+  if (migratedFromLegacyProportionalOpex) {
+    const baseYearRecord = normalizedYears.find((y) => y.tax_year === currentTaxYear);
+    const baseYearOpEx =
+      baseYearRecord && baseYearRecord.scorp_1120s.operating_expenses > 0
+        ? round0(baseYearRecord.scorp_1120s.operating_expenses)
+        : 0;
+    if (baseYearOpEx > 0) {
+      const candidateRatios = Array.from(
+        new Set(
+          [
+            normalizedSetupBase.assumptions.expense_ratio,
+            raw.setup.assumptions?.expense_ratio,
+            DEFAULT_PROFILE_SEED.default_expense_ratio,
+            DEFAULT_PROFILE_SEED.legacy_expense_ratio,
+          ].filter((r): r is number => typeof r === 'number' && Number.isFinite(r) && r > 0)
+        )
+      );
+      opexMigratedYears = normalizedYears.map((yr) => {
+        if (yr.is_locked_actuals || yr.tax_year <= currentTaxYear) return yr;
+        if (yr.scorp_1120s.operating_expenses_override != null) {
+          // Preserve explicit user override verbatim
+          const ov = round0(Math.max(0, yr.scorp_1120s.operating_expenses_override));
+          return yr.scorp_1120s.operating_expenses === ov
+            ? yr
+            : {
+                ...yr,
+                scorp_1120s: {
+                  ...yr.scorp_1120s,
+                  operating_expenses: ov,
+                },
+              };
+        }
+        const totalRev = Math.max(
+          0,
+          yr.scorp_1120s.gross_receipts_revenue ||
+            yr.scorp_1120s.ca_revenue + yr.scorp_1120s.az_revenue
+        );
+        const currentOpEx = round0(Math.max(0, yr.scorp_1120s.operating_expenses));
+        const looksAutoScaled =
+          totalRev > 0 &&
+          candidateRatios.some((r) => Math.abs(currentOpEx - round0(totalRev * r)) <= 2);
+        if (looksAutoScaled && currentOpEx !== baseYearOpEx) {
+          return {
+            ...yr,
+            scorp_1120s: {
+              ...yr.scorp_1120s,
+              operating_expenses: baseYearOpEx,
+            },
+          };
+        }
+        return yr;
+      });
+    }
+  }
 
   // Normalize Setup state_revenue_apportionment & migrate legacy 50/50 default-profile forecast years
   // to the 37% CA / 63% AZ default split while preserving any custom user edits.
@@ -1650,7 +1719,7 @@ export function normalizePlannerState(raw: PlannerState): PlannerState {
     raw.setup.state_revenue_apportionment,
     normalizedSetupBase
   );
-  let finalYears = normalizedYears;
+  let finalYears = opexMigratedYears;
 
   if (!raw.setup.state_revenue_apportionment && activeBusinessStates.length >= 2) {
     const [pCode, sCode] = activeBusinessStates;
@@ -1697,7 +1766,7 @@ export function normalizePlannerState(raw: PlannerState): PlannerState {
         ...normalizedSetupBase,
         state_revenue_apportionment: stateApportionmentConfig,
       };
-      finalYears = normalizedYears.map((yr) =>
+      finalYears = opexMigratedYears.map((yr) =>
         legacyYearSet.has(yr.tax_year) ? applySetupApportionmentToYear(yr, setupWithSplit) : yr
       );
     } else {

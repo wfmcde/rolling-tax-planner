@@ -28,8 +28,9 @@ export interface ForecastAssumptions {
   revenue_growth_rate: number; // e.g., 0.04 (4%)
   wage_growth_rate: number; // e.g., 0.03 (3%)
   investment_growth_rate: number; // e.g., 0.035 (3.5%)
-  expense_ratio: number; // e.g., 0.164 of gross receipts (applied to unlocked future forecast years)
-  opex_scaling_mode?: OpexScalingMode; // 'revenue_proportional' (default) or 'fixed_inflation'
+  expense_ratio: number; // e.g., 0.119 of gross receipts (applied only when opex_scaling_mode === 'revenue_proportional')
+  opex_scaling_mode?: OpexScalingMode; // 'fixed_inflation' (default — keeps existing dollar levels) or 'revenue_proportional'
+  opex_scaling_mode_user_set?: boolean; // true once user explicitly selects a scaling mode in Setup or Horizon
 }
 
 export interface PersonMedicareConfig {

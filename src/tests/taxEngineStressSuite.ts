@@ -4192,13 +4192,34 @@ function runPhase1BoundaryMatrix(failures: StressTestFailure[]): number {
     const az30 = y30.state_filings_out.find((s) => s.state_code === 'AZ')!;
     const az31 = y31.state_filings_out.find((s) => s.state_code === 'AZ')!;
     const ca26 = y26.state_filings_out.find((s) => s.state_code === 'CA')!;
+    // Also verify exact AZ 140NR proration ($215 / $238) under opt-in revenue_proportional OpEx where 2030-2031 have positive K-1
+    const propStateForAz = {
+      ...freshDefault,
+      setup: {
+        ...freshDefault.setup,
+        assumptions: {
+          ...freshDefault.setup.assumptions,
+          opex_scaling_mode: 'revenue_proportional' as const,
+          opex_scaling_mode_user_set: true,
+        },
+      },
+    };
+    const propComp7 = calculateSixYearPlan(propStateForAz.setup, propStateForAz.years);
+    const az30Prop = propComp7
+      .find((c) => c.tax_year === 2030)!
+      .state_filings_out.find((s) => s.state_code === 'AZ')!;
+    const az31Prop = propComp7
+      .find((c) => c.tax_year === 2031)!
+      .state_filings_out.find((s) => s.state_code === 'AZ')!;
     if (
       az26.credit_for_taxes_paid_to_other_states !== 1090 ||
       az27.credit_for_taxes_paid_to_other_states !== 0 ||
       az30.credit_for_taxes_paid_to_other_states !== 0 ||
       az31.credit_for_taxes_paid_to_other_states !== 0 ||
-      az30.state_personal_tax_liability !== 215 ||
-      az31.state_personal_tax_liability !== 238 ||
+      az30.state_personal_tax_liability !== 0 ||
+      az31.state_personal_tax_liability !== 0 ||
+      az30Prop.state_personal_tax_liability !== 215 ||
+      az31Prop.state_personal_tax_liability !== 238 ||
       typeof ca26.state_alloc_ratio !== 'number' ||
       ca26.state_alloc_ratio <= 0 ||
       typeof y26.scorp_out.state_stock_basis_ending !== 'number'
@@ -4206,7 +4227,7 @@ function runPhase1BoundaryMatrix(failures: StressTestFailure[]): number {
       push(
         'Boundary B20',
         2030,
-        `V4 AZ 140NR / Form 309 / CA 540NR audit check failed: az26_309=${az26.credit_for_taxes_paid_to_other_states}, az27_309=${az27.credit_for_taxes_paid_to_other_states}, az30_tax=${az30.state_personal_tax_liability}, az31_tax=${az31.state_personal_tax_liability}`
+        `V4 AZ 140NR / Form 309 / CA 540NR audit check failed: az26_309=${az26.credit_for_taxes_paid_to_other_states}, az27_309=${az27.credit_for_taxes_paid_to_other_states}, az30_tax=${az30.state_personal_tax_liability}, az31_tax=${az31.state_personal_tax_liability}, az30Prop=${az30Prop.state_personal_tax_liability}, az31Prop=${az31Prop.state_personal_tax_liability}`
       );
     }
 
@@ -6356,6 +6377,206 @@ function runPhase1BoundaryMatrix(failures: StressTestFailure[]): number {
           'Boundary B24',
           2026,
           `Profile isolation or PDF ASCII check failed: sampleAnyPreFra=${sampleAnyPreFra}, blankAnyPreFra=${blankAnyPreFra}, cleanBadge="${cleanBadgePdf}"`
+        );
+      }
+    }
+  );
+
+  // B25: Fixed Dollar-Level Operating Expenses Default (No Revenue Auto-Scaling), Dynamic Taxes/Payroll/PTE & Profile Isolation
+  const b25Base = normalizePlannerState(createInitialBaselineState());
+  runCase(
+    'B25',
+    'Fixed Dollar-Level Operating Expenses Default (No Revenue Auto-Scaling), Dynamic Taxes & Isolation',
+    b25Base,
+    (comp, push) => {
+      // 1. Default My Profile keeps existing dollar OpEx ($40,230) across 2026-2031 including 2030 revenue step-down
+      if (b25Base.setup.assumptions.opex_scaling_mode !== 'fixed_inflation') {
+        push(
+          'Boundary B25',
+          2026,
+          `Expected default opex_scaling_mode='fixed_inflation', got '${String(b25Base.setup.assumptions.opex_scaling_mode)}'`
+        );
+      }
+      for (const yr of [2026, 2027, 2028, 2029, 2030, 2031]) {
+        const cy = comp.find((c) => c.tax_year === yr)!;
+        if (
+          cy.scorp_out.effective_operating_expenses !== 40230 ||
+          cy.scorp_out.operating_expenses_is_scaled
+        ) {
+          push(
+            'Boundary B25',
+            yr,
+            `Expected fixed OpEx=$40,230 (unscaled) in ${yr}, got $${cy.scorp_out.effective_operating_expenses} (scaled=${cy.scorp_out.operating_expenses_is_scaled})`
+          );
+        }
+      }
+      if (comp[0].scorp_out.effective_operating_expenses !== 61867) {
+        push(
+          'Boundary B25',
+          2025,
+          `2025 locked actuals OpEx drifted: got $${comp[0].scorp_out.effective_operating_expenses}`
+        );
+      }
+
+      // 2. Changing revenue, wages, and PTE election recalculates income tax, payroll tax, and state/PTE tax dynamically without altering OpEx
+      const revDropState: PlannerState = JSON.parse(JSON.stringify(b25Base));
+      const y28Drop = revDropState.years.find((y) => y.tax_year === 2028)!;
+      y28Drop.scorp_1120s.ca_revenue = 55500; // Lower 2028 total revenue from $209k to $150k
+      y28Drop.scorp_1120s.az_revenue = 94500;
+      y28Drop.scorp_1120s.gross_receipts_revenue = 150000;
+      const y30Drop = revDropState.years.find((y) => y.tax_year === 2030)!;
+      y30Drop.scorp_1120s.ca_revenue = 27750; // Further lower 2030 total revenue from $111k to $75k
+      y30Drop.scorp_1120s.az_revenue = 47250;
+      y30Drop.scorp_1120s.gross_receipts_revenue = 75000;
+      const dropComp = calculateSixYearPlan(revDropState.setup, revDropState.years);
+
+      const wagePteState: PlannerState = JSON.parse(JSON.stringify(b25Base));
+      const y28WagePte = wagePteState.years.find((y) => y.tax_year === 2028)!;
+      y28WagePte.scorp_1120s.bill_w2_wages = 36000; // Raise W-2 to verify payroll tax recalculation
+      y28WagePte.scorp_1120s.officer_w2_wages = 60000;
+      y28WagePte.form_1040.w2_wages_total = 60000;
+      y28WagePte.state_filings = y28WagePte.state_filings.map((sf) =>
+        sf.state_code === 'CA' || sf.state_code === 'AZ'
+          ? { ...sf, state_pte_elected: true }
+          : sf
+      );
+      const wagePteComp = calculateSixYearPlan(wagePteState.setup, wagePteState.years);
+
+      const base28 = comp.find((c) => c.tax_year === 2028)!;
+      const base30 = comp.find((c) => c.tax_year === 2030)!;
+      const drop28 = dropComp.find((c) => c.tax_year === 2028)!;
+      const drop30 = dropComp.find((c) => c.tax_year === 2030)!;
+      const wp28 = wagePteComp.find((c) => c.tax_year === 2028)!;
+
+      if (
+        drop28.scorp_out.effective_operating_expenses !== 40230 ||
+        drop30.scorp_out.effective_operating_expenses !== 40230 ||
+        wp28.scorp_out.effective_operating_expenses !== 40230 ||
+        drop28.form_1040_out.federal_income_tax >= base28.form_1040_out.federal_income_tax ||
+        drop28.total_state_tax >= base28.total_state_tax ||
+        drop30.scorp_out.ordinary_business_income_1120s !==
+          base30.scorp_out.ordinary_business_income_1120s - 36000 ||
+        wp28.scorp_out.employer_payroll_taxes <= base28.scorp_out.employer_payroll_taxes ||
+        wp28.scorp_out.pte_tax_paid_total <= 0
+      ) {
+        push(
+          'Boundary B25',
+          2030,
+          `Dynamic tax/payroll/PTE recalculation with fixed OpEx failed: opex28=${drop28.scorp_out.effective_operating_expenses}, opex30=${drop30.scorp_out.effective_operating_expenses}, fed28=${drop28.form_1040_out.federal_income_tax}/${base28.form_1040_out.federal_income_tax}, state28=${drop28.total_state_tax}/${base28.total_state_tax}, payroll28=${wp28.scorp_out.employer_payroll_taxes}/${base28.scorp_out.employer_payroll_taxes}, pte28=${wp28.scorp_out.pte_tax_paid_total}`
+        );
+      }
+
+      // 3. Legacy saved-profile one-time migration preserves explicit overrides & custom dollar values while restoring auto-scaled years
+      const legacySaved: PlannerState = JSON.parse(JSON.stringify(b25Base));
+      legacySaved.setup.assumptions.opex_scaling_mode = 'revenue_proportional';
+      delete legacySaved.setup.assumptions.opex_scaling_mode_user_set;
+      legacySaved.years = legacySaved.years.map((yr) => {
+        if (yr.tax_year === 2027) {
+          return {
+            ...yr,
+            scorp_1120s: {
+              ...yr.scorp_1120s,
+              operating_expenses: Math.round(yr.scorp_1120s.gross_receipts_revenue * 0.119),
+              operating_expenses_override: null,
+            },
+          };
+        }
+        if (yr.tax_year === 2028) {
+          return {
+            ...yr,
+            scorp_1120s: {
+              ...yr.scorp_1120s,
+              operating_expenses: 35000, // Custom non-auto-scaled user entry must be preserved
+              operating_expenses_override: null,
+            },
+          };
+        }
+        if (yr.tax_year === 2029) {
+          return {
+            ...yr,
+            scorp_1120s: {
+              ...yr.scorp_1120s,
+              operating_expenses: 24871,
+              operating_expenses_override: 31500, // Explicit user override must be preserved
+            },
+          };
+        }
+        if (yr.tax_year === 2030 || yr.tax_year === 2031) {
+          return {
+            ...yr,
+            scorp_1120s: {
+              ...yr.scorp_1120s,
+              operating_expenses: Math.round(yr.scorp_1120s.gross_receipts_revenue * 0.119),
+              operating_expenses_override: null,
+            },
+          };
+        }
+        return yr;
+      });
+      const migrated = normalizePlannerState(legacySaved);
+      const migComp = calculateSixYearPlan(migrated.setup, migrated.years);
+      const mig27 = migComp.find((c) => c.tax_year === 2027)!.scorp_out.effective_operating_expenses;
+      const mig28 = migComp.find((c) => c.tax_year === 2028)!.scorp_out.effective_operating_expenses;
+      const mig29 = migComp.find((c) => c.tax_year === 2029)!.scorp_out.effective_operating_expenses;
+      const mig30 = migComp.find((c) => c.tax_year === 2030)!.scorp_out.effective_operating_expenses;
+      const mig31 = migComp.find((c) => c.tax_year === 2031)!.scorp_out.effective_operating_expenses;
+
+      if (
+        migrated.setup.assumptions.opex_scaling_mode !== 'fixed_inflation' ||
+        mig27 !== 40230 ||
+        mig28 !== 35000 ||
+        mig29 !== 31500 ||
+        mig30 !== 40230 ||
+        mig31 !== 40230
+      ) {
+        push(
+          'Boundary B25',
+          2030,
+          `Legacy proportional OpEx migration failed: mode=${migrated.setup.assumptions.opex_scaling_mode}, opex=[27:${mig27}, 28:${mig28}, 29:${mig29}, 30:${mig30}, 31:${mig31}]`
+        );
+      }
+
+      // Explicit opt-in back to revenue_proportional persists across normalizePlannerState
+      const explicitProp: PlannerState = JSON.parse(JSON.stringify(b25Base));
+      explicitProp.setup.assumptions.opex_scaling_mode = 'revenue_proportional';
+      explicitProp.setup.assumptions.opex_scaling_mode_user_set = true;
+      const normExplicitProp = normalizePlannerState(explicitProp);
+      if (normExplicitProp.setup.assumptions.opex_scaling_mode !== 'revenue_proportional') {
+        push(
+          'Boundary B25',
+          2030,
+          'Explicit user-selected revenue_proportional mode was unexpectedly reset by normalizePlannerState'
+        );
+      }
+
+      // 4. Profile isolation (Test Persona & Blank User) + CPA Horizon Summary parity
+      const sampleRec = buildFreshTestPersonaRecord();
+      const blankRec = buildFreshBlankUserRecord();
+      const sampleComp = calculateSixYearPlan(sampleRec.state.setup, sampleRec.state.years);
+      const sampleOpex = sampleComp.map((c) => c.scorp_out.effective_operating_expenses);
+      const expectedSampleOpex = [42000, 44000, 35000, 28000, 31000, 20000, 21000];
+      const blankMut: PlannerState = JSON.parse(JSON.stringify(blankRec.state));
+      blankMut.setup.has_scorp = true;
+      blankMut.setup.entity_type = 'scorp_llc';
+      blankMut.years[5].scorp_1120s.gross_receipts_revenue = 60000;
+      blankMut.years[5].scorp_1120s.ca_revenue = 60000;
+      blankMut.years[5].scorp_1120s.operating_expenses = 22000;
+      const blankMutComp = calculateSixYearPlan(blankMut.setup, blankMut.years);
+      const cpaSummary = buildCpaHorizonSummary(b25Base.setup, comp);
+      const cpaOpexRow = cpaSummary.rows.find((r) => r.id === 'operating_expenses');
+
+      if (
+        sampleRec.state.setup.assumptions.opex_scaling_mode !== 'fixed_inflation' ||
+        JSON.stringify(sampleOpex) !== JSON.stringify(expectedSampleOpex) ||
+        blankRec.state.setup.assumptions.opex_scaling_mode !== 'fixed_inflation' ||
+        blankMutComp[5].scorp_out.effective_operating_expenses !== 22000 ||
+        !cpaOpexRow ||
+        cpaOpexRow.cells.find((c) => c.taxYear === 2030)?.numericValue !== 40230
+      ) {
+        push(
+          'Boundary B25',
+          2030,
+          `Profile isolation or CPA print summary OpEx parity failed: sampleOpex=${JSON.stringify(sampleOpex)}, blankOpex30=${blankMutComp[5].scorp_out.effective_operating_expenses}, cpa30=${cpaOpexRow?.cells.find((c) => c.taxYear === 2030)?.numericValue}`
         );
       }
     }
